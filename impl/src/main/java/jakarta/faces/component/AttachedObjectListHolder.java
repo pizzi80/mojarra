@@ -17,7 +17,6 @@
 package jakarta.faces.component;
 
 import static jakarta.faces.component.UIComponentBase.saveAttachedState;
-import static java.util.Objects.requireNonNull;
 
 import java.lang.reflect.Array;
 import java.util.ArrayList;
@@ -76,14 +75,22 @@ class AttachedObjectListHolder<T> implements PartialStateHolder {
 
     @Override
     public Object saveState(FacesContext context) {
-        requireNonNull(context);
+
+        if (context == null) {
+            throw new NullPointerException();
+        }
+
+        if (attachedObjects == null) {
+            return null;
+        }
 
         if (initialState) {
             Object[] attachedObjects = new Object[this.attachedObjects.size()];
             boolean stateWritten = false;
-            for (int i = 0; i < attachedObjects.length; i++) {
+            for (int i = 0, len = attachedObjects.length; i < len; i++) {
                 T attachedObject = this.attachedObjects.get(i);
-                if (attachedObject instanceof StateHolder stateHolder) {
+                if (attachedObject instanceof StateHolder) {
+                    StateHolder stateHolder = (StateHolder) attachedObject;
                     if (!stateHolder.isTransient()) {
                         attachedObjects[i] = stateHolder.saveState(context);
                     }
@@ -106,31 +113,38 @@ class AttachedObjectListHolder<T> implements PartialStateHolder {
 
     @Override
     public void restoreState(FacesContext context, Object state) {
-        requireNonNull(context);
+
+        if (context == null) {
+            throw new NullPointerException();
+        }
 
         if (state == null) {
             return;
         }
 
         Object[] attachedObjects = (Object[]) state;
-        if (attachedObjects.length > 0 && attachedObjects[0] instanceof StateHolderSaver) {
+        if (attachedObjects.length == 0 || attachedObjects[0] instanceof StateHolderSaver) {
             // overwrite the existing attachedObjects with those included
             // in the full state.
-            this.attachedObjects.clear();
+            if (this.attachedObjects != null) {
+                this.attachedObjects.clear();
+            } else {
+                this.attachedObjects = new ArrayList<>(2);
+            }
+            clearInitialState();
 
             for (Object attachedObject : attachedObjects) {
-                @SuppressWarnings("unchecked")
                 T restored = (T) ((StateHolderSaver) attachedObject).restore(context);
                 if (restored != null) {
                     add(restored);
                 }
             }
-        } else if (this.attachedObjects.size() == attachedObjects.length) {
+        } else if (this.attachedObjects != null && this.attachedObjects.size() == attachedObjects.length) {
             // Assume 1:1 relation between existing attachedObjects and state
-            for (int i = 0; i < attachedObjects.length; i++) {
+            for (int i = 0, len = attachedObjects.length; i < len; i++) {
                 T attachedObject = this.attachedObjects.get(i);
-                if (attachedObject instanceof StateHolder stateHolder) {
-                    stateHolder.restoreState(context, attachedObjects[i]);
+                if (attachedObject instanceof StateHolder) {
+                    ((StateHolder) attachedObject).restoreState(context, attachedObjects[i]);
                 }
             }
         }
@@ -172,18 +186,11 @@ class AttachedObjectListHolder<T> implements PartialStateHolder {
     }
 
     T[] asArray(Class<T> type) {
-        return toArray(attachedObjects, type);
+        return attachedObjects.toArray((T[]) Array.newInstance(type, attachedObjects.size()));
     }
 
     Iterator<T> iterator() {
         return attachedObjects.iterator();
-    }
-
-    // ---------------------------------------------------------- Utils
-
-    @SuppressWarnings("unchecked")
-    private static <T> T[] toArray(List<T> list, Class<T> type) {
-        return list.toArray((T[]) Array.newInstance(type, list.size()));
     }
 
 }

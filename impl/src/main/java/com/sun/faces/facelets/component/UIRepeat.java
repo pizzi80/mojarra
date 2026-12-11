@@ -17,14 +17,18 @@
 package com.sun.faces.facelets.component;
 
 import static com.sun.faces.cdi.CdiUtils.createDataModel;
+import static com.sun.faces.component.NestedIterators.isAnyOnRow;
+import static com.sun.faces.component.NestedIterators.isIterator;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.restoreFullDescendantComponentDeltaStates;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.restoreFullDescendantComponentStates;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.restoreTransientDescendantComponentStates;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.saveDescendantComponentStates;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.saveDescendantInitialComponentStates;
-import static com.sun.faces.util.Util.isNestedInIterator;
 
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.io.ObjectStreamField;
 import java.io.Serializable;
 import java.sql.ResultSet;
 import java.util.Collection;
@@ -35,6 +39,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
+import com.sun.faces.component.NestedIterators;
 import com.sun.faces.facelets.tag.IterationStatus;
 
 import jakarta.el.ValueExpression;
@@ -46,6 +51,7 @@ import jakarta.faces.component.ContextCallback;
 import jakarta.faces.component.EditableValueHolder;
 import jakarta.faces.component.NamingContainer;
 import jakarta.faces.component.UIComponent;
+import jakarta.faces.component.UIData;
 import jakarta.faces.component.UIForm;
 import jakarta.faces.component.UINamingContainer;
 import jakarta.faces.component.visit.VisitCallback;
@@ -75,27 +81,17 @@ public class UIRepeat extends UINamingContainer {
 
     private final static DataModel EMPTY_MODEL = new ListDataModel<>(Collections.emptyList());
 
-    // our data
-    private Object value;
+    /**
+     * Properties that are tracked by state saving.
+     */
+    enum PropertyKeys {
+        value, var, varStatus, begin, end, step, size, rowStatePreserved, originalBegin, originalEnd
+    }
 
     private transient DataModel model;
 
-    // variables
-    private String var;
-
-    private String varStatus;
-
     private int index = -1;
 
-    private Integer originalBegin;
-    private Integer originalEnd;
-
-    private Integer begin;
-    private Integer end;
-    private Integer step;
-    private Integer size;
-
-    private Boolean rowStatePreserved;
     private Object initialDescendantFullComponentState = null;
     private Map<String, Object> preservedRowStates = new HashMap<>();
     private Map<String, Object> transientRowStates = new HashMap<>();
@@ -110,45 +106,27 @@ public class UIRepeat extends UINamingContainer {
     }
 
     public void setEnd(Integer end) {
-        this.end = end;
+        getStateHelper().put(PropertyKeys.end, end);
     }
 
     public Integer getEnd() {
-
-        if (end != null) {
-            return end;
-        }
-        ValueExpression ve = getValueExpression("end");
-        if (ve != null) {
-            return ve.getValue(getFacesContext().getELContext());
-        }
-        return null;
-
+        return (Integer) getStateHelper().eval(PropertyKeys.end);
     }
 
     public void setSize(Integer size) {
-        this.size = size;
+        getStateHelper().put(PropertyKeys.size, size);
     }
 
     public Integer getSize() {
-
-        if (size != null) {
-            return size;
-        }
-        ValueExpression ve = getValueExpression("size");
-        if (ve != null) {
-            return ve.getValue(getFacesContext().getELContext());
-        }
-        return null;
-
+        return (Integer) getStateHelper().eval(PropertyKeys.size);
     }
 
     public void setOffset(Integer offset) {
-        begin = offset;
+        setBegin(offset);
     }
 
     public Integer getOffset() {
-
+        Integer begin = (Integer) getStateHelper().get(PropertyKeys.begin);
         if (begin != null) {
             return begin;
         }
@@ -161,37 +139,19 @@ public class UIRepeat extends UINamingContainer {
     }
 
     public void setBegin(Integer begin) {
-        this.begin = begin;
+        getStateHelper().put(PropertyKeys.begin, begin);
     }
 
     public Integer getBegin() {
-
-        if (begin != null) {
-            return begin;
-        }
-        ValueExpression ve = getValueExpression("begin");
-        if (ve != null) {
-            return ve.getValue(getFacesContext().getELContext());
-        }
-        return null;
-
+        return (Integer) getStateHelper().eval(PropertyKeys.begin);
     }
 
     public void setStep(Integer step) {
-        this.step = step;
+        getStateHelper().put(PropertyKeys.step, step);
     }
 
     public Integer getStep() {
-
-        if (step != null) {
-            return step;
-        }
-        ValueExpression ve = getValueExpression("step");
-        if (ve != null) {
-            return ve.getValue(getFacesContext().getELContext());
-        }
-        return null;
-
+        return (Integer) getStateHelper().eval(PropertyKeys.step);
     }
 
     /**
@@ -210,7 +170,7 @@ public class UIRepeat extends UINamingContainer {
      * @since 4.1
      */
     public void setRowStatePreserved(boolean rowStatePreserved) {
-        this.rowStatePreserved = rowStatePreserved;
+        getStateHelper().put(PropertyKeys.rowStatePreserved, rowStatePreserved);
     }
 
     /**
@@ -222,15 +182,8 @@ public class UIRepeat extends UINamingContainer {
      * @since 4.1
      */
     public boolean isRowStatePreserved() {
-
-        if (rowStatePreserved != null) {
-            return rowStatePreserved;
-        }
-        ValueExpression ve = getValueExpression("rowStatePreserved");
-        if (ve != null) {
-            return (Boolean) ve.getValue(getFacesContext().getELContext());
-        }
-        return false;
+        Boolean rowStatePreserved = (Boolean) getStateHelper().eval(PropertyKeys.rowStatePreserved);
+        return rowStatePreserved != null && rowStatePreserved;
     }
 
     /**
@@ -249,23 +202,23 @@ public class UIRepeat extends UINamingContainer {
     }
 
     public String getVar() {
-        return var;
+        return (String) getStateHelper().get(PropertyKeys.var);
     }
 
     public void setVar(String var) {
-        this.var = var;
+        getStateHelper().put(PropertyKeys.var, var);
     }
 
     public String getVarStatus() {
-        return varStatus;
+        return (String) getStateHelper().get(PropertyKeys.varStatus);
     }
 
     public void setVarStatus(String varStatus) {
-        this.varStatus = varStatus;
+        getStateHelper().put(PropertyKeys.varStatus, varStatus);
     }
 
     private void resetDataModel(FacesContext context) {
-        if (isNestedInIterator(context, this)) {
+        if (nestedIterators.isNested(context)) {
             this.setDataModel(null);
         }
     }
@@ -275,19 +228,27 @@ public class UIRepeat extends UINamingContainer {
         this.model = model;
     }
 
+    /**
+     * The bound which the first data model of this repeat was built with. The data model of a repeat without value
+     * changes the begin and end properties to its own range.
+     */
+    private Integer getOriginalBound(PropertyKeys originalKey, PropertyKeys key) {
+        Integer bound = (Integer) getStateHelper().get(originalKey);
+        if (bound == null) {
+            bound = (Integer) getStateHelper().eval(key);
+            if (bound != null) {
+                getStateHelper().put(originalKey, bound);
+            }
+        }
+        return bound;
+    }
+
     private DataModel getDataModel() {
         if (model == null) {
             Object val = getValue();
             if (val == null) {
-                if (originalBegin == null) {
-                    originalBegin = getBegin();
-                }
-                if (originalEnd == null) {
-                    originalEnd = getEnd();
-                }
-
-                Integer begin = originalBegin;
-                Integer end = originalEnd;
+                Integer begin = getOriginalBound(PropertyKeys.originalBegin, PropertyKeys.begin);
+                Integer end = getOriginalBound(PropertyKeys.originalEnd, PropertyKeys.end);
 
                 if (end == null) {
                     if (begin == null) {
@@ -339,17 +300,11 @@ public class UIRepeat extends UINamingContainer {
     }
 
     public Object getValue() {
-        if (value == null) {
-            ValueExpression ve = getValueExpression("value");
-            if (ve != null) {
-                return ve.getValue(getFacesContext().getELContext());
-            }
-        }
-        return value;
+        return getStateHelper().eval(PropertyKeys.value);
     }
 
     public void setValue(Object value) {
-        this.value = value;
+        getStateHelper().put(PropertyKeys.value, value);
     }
 
     private transient StringBuilder buffer;
@@ -375,6 +330,8 @@ public class UIRepeat extends UINamingContainer {
     private transient Object origValueOfVarStatus;
 
     private void captureOrigValue(FacesContext ctx) {
+        String var = getVar();
+        String varStatus = getVarStatus();
         if (var != null || varStatus != null) {
             Map<String, Object> attrs = ctx.getExternalContext().getRequestMap();
             if (var != null) {
@@ -387,6 +344,8 @@ public class UIRepeat extends UINamingContainer {
     }
 
     private void restoreOrigValue(FacesContext ctx) {
+        String var = getVar();
+        String varStatus = getVarStatus();
         if (var != null || varStatus != null) {
             Map<String, Object> attrs = ctx.getExternalContext().getRequestMap();
             if (var != null) {
@@ -409,11 +368,11 @@ public class UIRepeat extends UINamingContainer {
     // Per-row transient state of the stateful descendants, keyed by this repeat's own row-scoped clientId. The value
     // array is positionally aligned to iterationStatefulList (the EditableValueHolder descendants in deterministic
     // tree order), so save and restore index by position instead of recomputing a clientId and hashing it per child
-    // per row. The array length is guarded on restore so a tree-shape change between requests degrades to NULL_STATE
-    // rather than misaligning. The key must be the clientId rather than the bare index: a nested repeat is one
-    // component instance reused across the enclosing iteration's rows, so an index alone identifies the same key
-    // under every enclosing row and the rows would overwrite each other's state. This repeat's own clientId already
-    // carries the enclosing rows' indices, and is computed once per index change rather than once per child per row.
+    // per row. The array length is guarded on restore so a tree-shape change between requests degrades to a reset per
+    // slot. The key must be the clientId rather than the bare index: a nested repeat is one component instance reused
+    // across the enclosing iteration's rows, so an index alone identifies the same key under every enclosing row and
+    // the rows would overwrite each other's state. This repeat's own clientId already carries the enclosing rows'
+    // indices, and is computed once per index change rather than once per child per row.
     private Map<String, SavedState[]> childState;
 
     /**
@@ -422,11 +381,28 @@ public class UIRepeat extends UINamingContainer {
      * ({@link #setIndex} to {@code -1}) so the next iteration re-evaluates the tree shape.
      * {@code iterationResetList} is every descendant -- all need their cached clientId reset each
      * row; {@code iterationStatefulList} is the {@link EditableValueHolder} subset carrying per-row
-     * state. {@code null} means not yet collected. Iterating these flat lists replaces the previous
+     * state; {@code iterationNestedList} is the outermost iterating descendants, which are taken off
+     * their row before the repeat leaves a row and put back after it enters that row again.
+     * {@code null} means not yet collected. Iterating these flat lists replaces the previous
      * per-row recursive tree walk; a read-only repeat has an empty stateful list, so save is a no-op.
      */
     private transient List<UIComponent> iterationResetList;
     private transient List<UIComponent> iterationStatefulList;
+    private transient List<UIComponent> iterationNestedList;
+
+    /**
+     * The relation of this repeat with the iterating components it is nested in and the iterating components nested in
+     * its rows.
+     */
+    private final NestedIterators nestedIterators = new NestedIterators(this);
+
+    /**
+     * Forgets whether this repeat is nested in an iterating component, so that it is computed again. Called when the
+     * parent chain of this repeat changes.
+     */
+    public void clearNested() {
+        nestedIterators.clearNested();
+    }
 
     private Map<String, SavedState[]> getChildState() {
         if (childState == null) {
@@ -456,7 +432,8 @@ public class UIRepeat extends UINamingContainer {
      * Collects, once per iteration, the descendants the per-row save/restore walks act on, so those
      * walks become flat-list iterations instead of recursive tree traversals re-done every row.
      * {@code iterationResetList} is every descendant (each needs its cached clientId reset per row);
-     * {@code iterationStatefulList} is the {@link EditableValueHolder} subset. Cleared on
+     * {@code iterationStatefulList} is the {@link EditableValueHolder} subset;
+     * {@code iterationNestedList} is the outermost iterating descendants. Cleared on
      * {@code setIndex(-1)} so the next iteration re-evaluates the tree shape.
      */
     private void ensureIterationLists() {
@@ -465,16 +442,24 @@ public class UIRepeat extends UINamingContainer {
         }
         List<UIComponent> reset = new ArrayList<>();
         List<UIComponent> stateful = new ArrayList<>();
+        List<UIComponent> nested = new ArrayList<>();
         if (getChildCount() > 0) {
             for (UIComponent kid : getChildren()) {
-                collectIterationState(kid, reset, stateful);
+                collectIterationState(kid, reset, stateful, nested);
             }
         }
         iterationResetList = reset;
         iterationStatefulList = stateful;
+        iterationNestedList = nested;
     }
 
-    private void collectIterationState(UIComponent component, List<UIComponent> reset, List<UIComponent> stateful) {
+    /**
+     * Collects the given component and its descendants into the given per-iteration lists.
+     *
+     * @param nested collects the outermost nested iterating components; {@code null} below one of them, because the
+     * iterating components nested deeper are parked by that one.
+     */
+    private void collectIterationState(UIComponent component, List<UIComponent> reset, List<UIComponent> stateful, List<UIComponent> nested) {
         reset.add(component);
         if (component instanceof EditableValueHolder || component instanceof UIForm) {
             // UIForm carries per-row state too: with one form per row only the submitted one may
@@ -482,9 +467,14 @@ public class UIRepeat extends UINamingContainer {
             // than leaking whichever row was decoded last. Mirrors UIData#collectIterationState.
             stateful.add(component);
         }
+        List<UIComponent> nestedBelow = nested;
+        if (nested != null && isIterator(component)) {
+            nested.add(component);
+            nestedBelow = null;
+        }
         Iterator<UIComponent> itr = component.getFacetsAndChildren();
         while (itr.hasNext()) {
-            collectIterationState(itr.next(), reset, stateful);
+            collectIterationState(itr.next(), reset, stateful, nestedBelow);
         }
     }
 
@@ -494,32 +484,40 @@ public class UIRepeat extends UINamingContainer {
         if (count == 0) {
             return;
         }
+        // Only slots with delta state hold a SavedState, and only a row with such a slot is kept, so the saved state
+        // holds no rows which restore the same as a reset.
         String rowStateKey = getRowStateKey(ctx);
-        SavedState[] rowState = getChildState().get(rowStateKey);
-        if (rowState == null || rowState.length != count) {
-            rowState = new SavedState[count];
-            getChildState().put(rowStateKey, rowState);
-        }
+        SavedState[] rowState = null;
         for (int i = 0; i < count; i++) {
             UIComponent c = iterationStatefulList.get(i);
             if (!c.isTransient()) {
-                SavedState ss = rowState[i];
-                if (ss == null) {
-                    ss = new SavedState();
+                SavedState ss = new SavedState();
+                if (c instanceof EditableValueHolder) {
+                    ss.populate((EditableValueHolder) c);
+                } else {
+                    ss.populate((UIForm) c);
+                }
+                if (ss.hasDeltaState()) {
+                    if (rowState == null) {
+                        rowState = new SavedState[count];
+                    }
                     rowState[i] = ss;
                 }
-                if (c instanceof UIForm) {
-                    ss.populate((UIForm) c);
-                } else {
-                    ss.populate((EditableValueHolder) c);
-                }
             }
+        }
+        if (rowState != null) {
+            getChildState().put(rowStateKey, rowState);
+        } else {
+            removeChildState(ctx);
         }
     }
 
     private void removeChildState(FacesContext ctx) {
         if (childState != null) {
             childState.remove(getRowStateKey(ctx));
+            if (childState.isEmpty()) {
+                childState = null;
+            }
         }
     }
 
@@ -536,22 +534,34 @@ public class UIRepeat extends UINamingContainer {
             return;
         }
         // Positional restore: index into this row's saved-state array rather than rebuilding/hashing a clientId per
-        // child. A null array (row never saved) or short array (tree shape changed) falls back to NULL_STATE per slot.
+        // child. A null array (row never saved) or short array (tree shape changed) falls back to a reset per slot.
         SavedState[] rowState = childState == null ? null : childState.get(getRowStateKey(ctx));
         for (int i = 0; i < count; i++) {
-            UIComponent c = iterationStatefulList.get(i);
-            SavedState ss = rowState != null && i < rowState.length ? rowState[i] : null;
-            if (c instanceof UIForm) {
-                (ss != null ? ss : NULL_STATE).apply((UIForm) c);
+            SavedState state = rowState != null && i < rowState.length ? rowState[i] : null;
+            restoreComponentState(iterationStatefulList.get(i), state);
+        }
+    }
+
+    /**
+     * Restore the per-row transient state of a single stateful descendant. A {@code null} state resets the component to
+     * its un-submitted defaults.
+     */
+    private void restoreComponentState(UIComponent component, SavedState state) {
+        if (component instanceof EditableValueHolder) {
+            EditableValueHolder input = (EditableValueHolder) component;
+            if (state == null) {
+                input.resetValue();
             } else {
-                (ss != null ? ss : NULL_STATE).apply((EditableValueHolder) c);
+                state.apply(input);
             }
+        } else if (component instanceof UIForm) {
+            ((UIForm) component).setSubmitted(state != null && state.isSubmitted());
         }
     }
 
     private boolean keepSaved(FacesContext context) {
 
-        return hasErrorMessages(context) || isNestedInIterator(context, this);
+        return hasErrorMessages(context) || nestedIterators.isNested(context);
 
     }
 
@@ -581,13 +591,15 @@ public class UIRepeat extends UINamingContainer {
 
         if (initialDescendantFullComponentState != null) {
             // Just save the row
+            String rowKey = getContainerClientId(ctx);
             Map<String, Object> sm = saveDescendantComponentStates(ctx, null, getChildren().iterator(), UIComponent::saveState, false);
             if (sm != null && !sm.isEmpty()) {
-                preservedRowStates.put(getContainerClientId(ctx), sm);
+                preservedRowStates.put(rowKey, sm);
+            } else {
+                preservedRowStates.remove(rowKey);
             }
             if (this.index != -1) {
-                sm = saveDescendantComponentStates(ctx, null, getChildren().iterator(), UIComponent::saveTransientState, false);
-                transientRowStates.put(getContainerClientId(ctx), sm);
+                transientRowStates.put(rowKey, saveDescendantComponentStates(ctx, null, getChildren().iterator(), UIComponent::saveTransientState, false));
             }
         }
 
@@ -602,6 +614,7 @@ public class UIRepeat extends UINamingContainer {
         }
 
         // Clear or expose the current row data as a request scope attribute
+        String var = getVar();
         if (this.index != -1 && var != null && localModel.isRowAvailable()) {
             Map<String, Object> attrs = ctx.getExternalContext().getRequestMap();
             attrs.put(var, localModel.getRowData());
@@ -645,6 +658,8 @@ public class UIRepeat extends UINamingContainer {
             return;
         }
 
+        parkNestedIterators(ctx);
+
         // save child state
         if (this.index != -1 && localModel.isRowAvailable()) {
             this.saveChildState(ctx);
@@ -655,6 +670,7 @@ public class UIRepeat extends UINamingContainer {
         this.index = index;
         localModel.setRowIndex(index);
 
+        String var = getVar();
         if (this.index != -1 && var != null && localModel.isRowAvailable()) {
             Map<String, Object> attrs = ctx.getExternalContext().getRequestMap();
             attrs.put(var, localModel.getRowData());
@@ -665,16 +681,69 @@ public class UIRepeat extends UINamingContainer {
             this.restoreChildState(ctx);
         }
 
+        unparkNestedIterators(ctx);
+
         // Iteration ended: clear the per-iteration stateful-descendants cache so the next
         // iteration re-evaluates the tree shape (children can change between iterations).
         // Cleared after restoreChildState() so the in-iteration walks still hit the cache.
         if (this.index == -1) {
-            iterationResetList = null;
-            iterationStatefulList = null;
+            clearIterationLists();
         }
     }
 
+    private void clearIterationLists() {
+        iterationResetList = null;
+        iterationStatefulList = null;
+        iterationNestedList = null;
+    }
+
+    private void parkNestedIterators(FacesContext ctx) {
+        if (index == -1) {
+            return;
+        }
+        ensureIterationLists();
+        if (isAnyOnRow(iterationNestedList)) {
+            nestedIterators.park(getRowStateKey(ctx), iterationNestedList);
+        }
+    }
+
+    private void unparkNestedIterators(FacesContext ctx) {
+        if (index != -1 && nestedIterators.hasParked()) {
+            nestedIterators.unpark(getRowStateKey(ctx));
+        }
+    }
+
+    /**
+     * Returns the zero relative index of the current row, or -1 if this repeat is not positioned on a row.
+     *
+     * @return the zero relative index of the current row, or -1.
+     */
+    public int getRowIndex() {
+        return index;
+    }
+
+    /**
+     * Sets the zero relative index of the current row, or -1 for no current row. The per-row state of the descendants is
+     * saved for the row being left and restored for the row being entered, as {@link UIData#setRowIndex(int)}
+     * does. When this repeat is nested in another iterating component, the data model is built again when entering a row,
+     * because the enclosing component may have been on another row since it was built.
+     *
+     * @param rowIndex the new row index, or -1 for no current row.
+     * @throws IllegalArgumentException if <code>rowIndex</code> is less than -1.
+     */
+    public void setRowIndex(int rowIndex) {
+        if (rowIndex < -1) {
+            throw new IllegalArgumentException("rowIndex is less than -1");
+        }
+        FacesContext context = getFacesContext();
+        if (rowIndex != -1) {
+            resetDataModel(context);
+        }
+        setIndex(context, rowIndex);
+    }
+
     private void updateIterationStatus(FacesContext ctx, IterationStatus status) {
+        String varStatus = getVarStatus();
         if (varStatus != null) {
             Map<String, Object> attrs = ctx.getExternalContext().getRequestMap();
             attrs.put(varStatus, status);
@@ -1001,52 +1070,24 @@ public class UIRepeat extends UINamingContainer {
         app.publishEvent(faces, PostValidateEvent.class, this);
     }
 
-    private final static SavedState NULL_STATE = new SavedState();
-
-    // from RI
+    /**
+     * The per-row state of a stateful descendant. It serializes only the fields which are not at their default.
+     */
     private final static class SavedState implements Serializable {
 
-        private static final long serialVersionUID = 2920252657338389849L;
+        private static final long serialVersionUID = 2L;
+        private static final ObjectStreamField[] serialPersistentFields = {};
+        private static final int SUBMITTED_VALUE = 1;
+        private static final int VALUE = 2;
+        private static final int LOCAL_VALUE_SET = 4;
+        private static final int INVALID = 8;
+        private static final int SUBMITTED = 16;
 
         private Object submittedValue;
-
-        Object getSubmittedValue() {
-            return submittedValue;
-        }
-
-        void setSubmittedValue(Object submittedValue) {
-            this.submittedValue = submittedValue;
-        }
-
         private boolean valid = true;
-
-        boolean isValid() {
-            return valid;
-        }
-
-        void setValid(boolean valid) {
-            this.valid = valid;
-        }
-
         private Object value;
-
-        Object getValue() {
-            return value;
-        }
-
-        public void setValue(Object value) {
-            this.value = value;
-        }
-
         private boolean localValueSet;
-
-        boolean isLocalValueSet() {
-            return localValueSet;
-        }
-
-        public void setLocalValueSet(boolean localValueSet) {
-            this.localValueSet = localValueSet;
-        }
+        private boolean submitted;
 
         @Override
         public String toString() {
@@ -1060,14 +1101,12 @@ public class UIRepeat extends UINamingContainer {
             localValueSet = evh.isLocalValueSet();
         }
 
-        private boolean submitted;
-
         public void populate(UIForm form) {
             submitted = form.isSubmitted();
         }
 
-        public void apply(UIForm form) {
-            form.setSubmitted(submitted);
+        boolean isSubmitted() {
+            return submitted;
         }
 
         public void apply(EditableValueHolder evh) {
@@ -1075,6 +1114,33 @@ public class UIRepeat extends UINamingContainer {
             evh.setValid(valid);
             evh.setSubmittedValue(submittedValue);
             evh.setLocalValueSet(localValueSet);
+        }
+
+        boolean hasDeltaState() {
+            return submittedValue != null || value != null || localValueSet || !valid || submitted;
+        }
+
+        private void writeObject(ObjectOutputStream out) throws IOException {
+            out.defaultWriteObject();
+            int fields = (submittedValue != null ? SUBMITTED_VALUE : 0) | (value != null ? VALUE : 0) | (localValueSet ? LOCAL_VALUE_SET : 0)
+                    | (valid ? 0 : INVALID) | (submitted ? SUBMITTED : 0);
+            out.writeByte(fields);
+            if (submittedValue != null) {
+                out.writeObject(submittedValue);
+            }
+            if (value != null) {
+                out.writeObject(value);
+            }
+        }
+
+        private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+            in.defaultReadObject();
+            int fields = in.readByte();
+            submittedValue = (fields & SUBMITTED_VALUE) != 0 ? in.readObject() : null;
+            value = (fields & VALUE) != 0 ? in.readObject() : null;
+            localValueSet = (fields & LOCAL_VALUE_SET) != 0;
+            valid = (fields & INVALID) == 0;
+            submitted = (fields & SUBMITTED) != 0;
         }
 
     }
@@ -1213,6 +1279,7 @@ public class UIRepeat extends UINamingContainer {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public void restoreState(FacesContext faces, Object object) {
         if (faces == null) {
             throw new NullPointerException();
@@ -1220,19 +1287,18 @@ public class UIRepeat extends UINamingContainer {
         if (object == null) {
             return;
         }
-        Object[] state = (Object[]) object;
-        super.restoreState(faces, state[0]);
-        // noinspection unchecked
-        childState = (Map<String, SavedState[]>) state[1];
-        begin = (Integer) state[2];
-        end = (Integer) state[3];
-        step = (Integer) state[4];
-        var = (String) state[5];
-        varStatus = (String) state[6];
-        value = state[7];
-        originalBegin = (Integer) state[8];
-        originalEnd = (Integer) state[9];
-        preservedRowStates = (Map<String, Object>) state[10];
+        Object[] values = (Object[]) object;
+        super.restoreState(faces, values[0]);
+        Map<String, Object> restoredRowStates = (Map<String, Object>) values[1];
+        if (restoredRowStates == null) {
+            if (!preservedRowStates.isEmpty()) {
+                preservedRowStates.clear();
+            }
+        } else {
+            preservedRowStates = new HashMap<>(restoredRowStates);
+        }
+        Map<String, SavedState[]> restoredChildState = (Map<String, SavedState[]>) values[2];
+        childState = restoredChildState == null ? null : new HashMap<>(restoredChildState);
     }
 
     @Override
@@ -1242,19 +1308,12 @@ public class UIRepeat extends UINamingContainer {
         if (faces == null) {
             throw new NullPointerException();
         }
-        Object[] state = new Object[11];
-        state[0] = super.saveState(faces);
-        state[1] = childState;
-        state[2] = begin;
-        state[3] = end;
-        state[4] = step;
-        state[5] = var;
-        state[6] = varStatus;
-        state[7] = value;
-        state[8] = originalBegin;
-        state[9] = originalEnd;
-        state[10] = preservedRowStates;
-        return state;
+        Object superState = super.saveState(faces);
+        if (initialStateMarked() && superState == null && preservedRowStates.isEmpty() && childState == null) {
+            return null;
+        }
+        Object rowStates = preservedRowStates.isEmpty() ? null : new HashMap<>(preservedRowStates);
+        return new Object[] { superState, rowStates, childState };
     }
 
     @Override

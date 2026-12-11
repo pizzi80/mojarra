@@ -62,6 +62,15 @@ class RestoreBuildTimeDecisionsIT extends BaseIT {
     @FindBy(id = "form:value")
     private WebElement value;
 
+    @FindBy(id = "form:fail")
+    private WebElement fail;
+
+    @FindBy(id = "form:recover")
+    private WebElement recover;
+
+    @FindBy(id = "form:createdIn")
+    private WebElement createdIn;
+
     @FindBy(id = "form:otherValue")
     private WebElement otherValue;
 
@@ -334,5 +343,35 @@ class RestoreBuildTimeDecisionsIT extends BaseIT {
         input.sendKeys("test");
         guardHttp(submit::click);
         assertEquals("test", value.getText());
+    }
+
+    /**
+     * A value submitted for an input the response held in a <code>c:if</code> of an include reaches the model, also
+     * when the include follows a facelet which is applied only while the response is rendered, and not while the
+     * postback which rendered it was restored.
+     */
+    @Test
+    void testConditionalAfterConditionalInclude() {
+        open("conditionalinclude.xhtml");
+        guardHttp(show::click);
+        input.sendKeys("test");
+        guardHttp(submit::click);
+        assertEquals("test", value.getText());
+    }
+
+    /**
+     * The restore of a postback reproduces the view the response rendered also when a <code>c:catch</code> cut its body
+     * short while the response was rendered, after the build which restored that postback had applied the whole body:
+     * the restore cuts the body short at the same point, so the input after that point, which the response did not
+     * hold, is first created again by the build which precedes rendering.
+     */
+    @Test
+    void testCaught() {
+        open("caught.xhtml");
+        guardHttp(fail::click);
+        assertFalse(getPageSource().contains("form:input"), "the c:catch cuts the input off");
+        guardHttp(recover::click);
+        assertTrue(getPageSource().contains("form:input"));
+        assertEquals("RENDER_RESPONSE", createdIn.getText(), "the restore does not create the input");
     }
 }

@@ -43,7 +43,6 @@ import jakarta.el.VariableMapper;
 import jakarta.faces.component.UIComponent;
 import jakarta.faces.context.FacesContext;
 import jakarta.faces.event.PhaseId;
-import jakarta.faces.view.Location;
 import jakarta.faces.view.facelets.FaceletContext;
 import jakarta.faces.view.facelets.TagAttribute;
 import jakarta.faces.view.facelets.TagAttributeException;
@@ -143,8 +142,9 @@ public final class ForEachHandler extends TagHandlerImpl {
     // iteration it produced (range plus, for items, the element snapshot) and the child components it created. When
     // the same view is built a second time in the same request (render under partial state saving) with an unchanged
     // iteration, that subtree is still correct - the index-based var expressions render content changes live - so the
-    // redundant re-apply of the body is skipped and the retained children are un-marked from the parent refresh's
-    // pending deletion. Keyed additionally by parent identity + tag location.
+    // redundant re-apply of the body is skipped, the retained children are un-marked from the parent refresh's
+    // pending deletion and moved behind the siblings that refresh already passed. Keyed additionally by parent
+    // identity + tag location.
     private static final String ITERATION_STATE = "com.sun.faces.facelets.forEachIterationState:";
 
     // Indices into the range saved for an iteration: what it iterated over and how many iterations it produced.
@@ -155,9 +155,7 @@ public final class ForEachHandler extends TagHandlerImpl {
     private static final int END = 1;
     private static final int STEP = 2;
     private static final int COUNT = 3;
-    private static final int TAG_LINE = 4;
-    private static final int TAG_COLUMN = 5;
-    private static final int RANGE_LENGTH = 6;
+    private static final int RANGE_LENGTH = 4;
 
     // Indices into the decision of an iteration which is reproduced by key: the range beside the keys it iterated.
     private static final int RANGE = 0;
@@ -205,6 +203,7 @@ public final class ForEachHandler extends TagHandlerImpl {
         // what the model holds now rather than a copy of what it held. A row whose element the model no longer holds
         // reads a stand-in for it instead - see RestoredItemValueExpression - and is reported below.
         String decisionKey = isReplayable() ? buildTimeDecisionKey(ctx) : null;
+        String iterationKey = IterationIdManager.iterationKey(ctx, tagId);
         Object rendered = replayBuildTimeDecision(ctx, decisionKey);
         int[] renderedRange = renderedRange(rendered);
         Object[] renderedKeys = renderedKeys(rendered);
@@ -213,15 +212,6 @@ public final class ForEachHandler extends TagHandlerImpl {
         if (renderedRange != null && renderedKeys != null && renderedKeys.length != renderedRange[COUNT]) {
             // A key per row is what the rows are reproduced from, so a decision holding another number of them than
             // the rows it counts is not one this tag saved, whatever else it says.
-            renderedRange = null;
-            renderedKeys = null;
-        }
-
-        if (renderedRange != null && !isTagOf(renderedRange)) {
-            // The keys of the decisions of a facelet edited since the response was rendered name other decisions than
-            // they did, and what one tag then reads of another is a range and a row count with nothing to do with the
-            // items it iterates - an iteration over items bounds its range by them, so it saves the largest range
-            // there is where no end was given. Reproducing an iteration of another tag is reproducing nothing.
             renderedRange = null;
             renderedKeys = null;
         }
@@ -259,6 +249,10 @@ public final class ForEachHandler extends TagHandlerImpl {
 
         boolean replaying = replayCount != NO_REPLAY;
 
+        if (replaying && srcVE != null) {
+            IterationBaseCache.put(ctx.getFacesContext(), srcVE, src);
+        }
+
         Integer sO = begin != null ? s : null;
         Integer eO = end != null ? e : null;
         Integer mO = step != null ? m : null;
@@ -292,10 +286,7 @@ public final class ForEachHandler extends TagHandlerImpl {
         int decisionsBeforeBody = 0;
         int unreproducibleMarksBeforeBody = 0;
         if (indexable) {
-            recordDecisions(ctx, srcVE, src, s, e, m, t);
-            if (replaying) {
-                recordIterationCount(ctx, srcVE, s, e, m, replayCount);
-            }
+            recordDecisions(ctx, srcVE, src, s, e, m, t, replayCount);
             stateKey = ITERATION_STATE + System.identityHashCode(parent) + ':' + tag.getLocation();
             range = new int[] { s, e, m };
             if (facesContext.getCurrentPhaseId() == PhaseId.RESTORE_VIEW) {
@@ -311,13 +302,17 @@ public final class ForEachHandler extends TagHandlerImpl {
                 Object[] state = (Object[]) contextAttributes.get(stateKey);
                 if (state != null && sameIteration(state, range, srcVE == null ? null : src)) {
                     // Unchanged since the restore-time build: retain the existing subtree (undo the pending-deletion
-                    // marks the parent's refresh set on it) and skip re-applying the body.
+                    // marks the parent's refresh set on it, and move it behind the siblings that refresh already
+                    // passed) and skip re-applying the body.
                     @SuppressWarnings("unchecked")
                     List<UIComponent> retained = (List<UIComponent>) state[2];
-                    for (UIComponent child : retained) {
-                        child.getAttributes().remove(ComponentSupport.MARK_DELETED);
+                    if (areChildrenOf(retained, parent)) {
+                        for (UIComponent child : retained) {
+                            child.getAttributes().remove(ComponentSupport.MARK_DELETED);
+                        }
+                        moveBehindPassedSiblings(facesContext, parent, retained);
+                        return;
                     }
-                    return;
                 }
             }
         } else {
@@ -361,7 +356,7 @@ public final class ForEachHandler extends TagHandlerImpl {
                 int mi = 0;
                 Object value = null;
 
-                IterationIdManager.startIteration(ctx);
+                IterationIdManager.startIteration(ctx, iterationKey);
 
                 try {
                     boolean first = true;
@@ -431,6 +426,7 @@ public final class ForEachHandler extends TagHandlerImpl {
                         }
 
                         // execute body
+                        IterationIdManager.startRow(ctx, count - 1);
                         nextHandler.apply(ctx, parent);
 
                         // increment steps
@@ -474,8 +470,7 @@ public final class ForEachHandler extends TagHandlerImpl {
         }
 
         if (decisionKey != null && unsavableKey == null) {
-            Location location = tag.getLocation();
-            saveBuildTimeDecision(ctx, decisionKey, decision(new int[] { s, e, m, count, location.getLine(), location.getColumn() }, keys));
+            saveBuildTimeDecision(ctx, decisionKey, decision(new int[] { s, e, m, count }, keys));
         }
 
         if (childrenBeforeBuild != null && count == iterationCount(src, s, e, m)) {
@@ -508,15 +503,6 @@ public final class ForEachHandler extends TagHandlerImpl {
     }
 
     /**
-     * Whether the given range was saved by this tag rather than by another one of the same facelet, which is what it
-     * is placed at that tells apart: an edit which moves a tag is an edit which moves what its decision describes.
-     */
-    private boolean isTagOf(int[] range) {
-        Location location = tag.getLocation();
-        return range[TAG_LINE] == location.getLine() && range[TAG_COLUMN] == location.getColumn();
-    }
-
-    /**
      * What this build iterated, to be saved with the state: the range it iterated over, how many iterations it
      * produced and, over a map, the key each of those iterations was produced for.
      */
@@ -542,8 +528,8 @@ public final class ForEachHandler extends TagHandlerImpl {
     }
 
     /**
-     * The given part of a decision, or {@code null} where what stands under the key is not one this handler saved: the
-     * keys of the decisions of a facelet edited since the response was rendered name other decisions than they did.
+     * The given part of a decision, or {@code null} where what stands under the key is not shaped as this handler saves
+     * it, such as a decision saved by another version of this handler.
      */
     private static Object part(Object[] decision, int index) {
         return decision.length == PARTS ? decision[index] : null;
@@ -578,9 +564,13 @@ public final class ForEachHandler extends TagHandlerImpl {
      * iterate the same way and is performed when it would not (see {@code refreshTransientBuildOnPSS}). The item
      * sequence takes a decision of its own, since it is a comparison over every element rather than a single value;
      * the body's own decisions stand beside it, each captured with this iteration's index-based var expression and
-     * therefore reading its own element live.
+     * therefore reading its own element live. A replaying build iterates the saved count, which the items may no longer
+     * yield. The decision therefore also checks that the current items yield the saved count. If they do not, the render
+     * time re-apply runs. A begin/end range needs no such check: its count follows from the range, which is recorded
+     * already.
      */
-    private void recordDecisions(FaceletContext ctx, ValueExpression srcVE, Object src, int begin, int end, int step, boolean tranzient) {
+    private void recordDecisions(FaceletContext ctx, ValueExpression srcVE, Object src, int begin, int end, int step, boolean tranzient,
+            int replayCount) {
         recordBuildTimeDecision(ctx, this.begin, Integer.class, begin);
         recordBuildTimeDecision(ctx, this.end, Integer.class, end);
         recordBuildTimeDecision(ctx, this.step, Integer.class, step);
@@ -591,20 +581,15 @@ public final class ForEachHandler extends TagHandlerImpl {
         if (srcVE != null) {
             ELContext elContext = ctx.getFacesContext().getELContext();
             List<Object> recordedItems = snapshotElements(src);
-            recordBuildTimeDecision(ctx, () -> sameItems(recordedItems, srcVE.getValue(elContext)), Boolean.TRUE);
+            recordBuildTimeDecision(ctx, () -> {
+                Object currentItems = srcVE.getValue(elContext);
+                return sameItems(recordedItems, currentItems) && reproducesCount(currentItems, begin, end, step, replayCount);
+            }, Boolean.TRUE);
         }
     }
 
-    /**
-     * Records that this build produced the iterations the build which rendered the view produced rather than the ones
-     * the items hold now, so that the render time re-apply which would produce another count is performed rather than
-     * skipped. A begin/end range needs none of this: its count follows from the range, which is recorded already.
-     */
-    private void recordIterationCount(FaceletContext ctx, ValueExpression srcVE, int begin, int end, int step, int count) {
-        if (srcVE != null) {
-            ELContext elContext = ctx.getFacesContext().getELContext();
-            recordBuildTimeDecision(ctx, () -> iterationCount(srcVE.getValue(elContext), begin, end, step), count);
-        }
+    private static boolean reproducesCount(Object items, int begin, int end, int step, int replayCount) {
+        return replayCount == NO_REPLAY || iterationCount(items, begin, end, step) == replayCount;
     }
 
     /**
@@ -643,6 +628,72 @@ public final class ForEachHandler extends TagHandlerImpl {
     private static boolean sameItems(List<Object> recordedItems, Object currentItems) {
         return currentItems != null && (currentItems instanceof List || currentItems.getClass().isArray())
                 && sameElements(recordedItems, currentItems);
+    }
+
+    /**
+     * Whether all retained children are still children of the given parent. Un-marking retains only those: a child
+     * relocated elsewhere, as by {@code cc:insertChildren}, is removed by the refresh of its new parent, and only
+     * re-applying the body brings it back.
+     */
+    private static boolean areChildrenOf(List<UIComponent> retained, UIComponent parent) {
+        for (UIComponent child : retained) {
+            if (child.getParent() != parent) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Moves the retained children to the end of the children of the given parent, in the order they were created. The
+     * refresh of a parent removes every component it finds and adds it back at the end, which puts its children in
+     * document order, so the retained children must follow every sibling the refresh already passed, i.e. whatever
+     * precedes the c:forEach in the facelet. Where the children of the parent were modified dynamically, its refresh
+     * leaves the components it finds in place, so the retained children stay in place too, retained template text
+     * included: moving only the text would split the output of the c:forEach.
+     */
+    private static void moveBehindPassedSiblings(FacesContext context, UIComponent parent, List<UIComponent> retained) {
+        if (parent.getAttributes().get(ComponentSupport.MARK_CHILDREN_MODIFIED) != null) {
+            return;
+        }
+
+        List<UIComponent> children = parent.getChildren();
+
+        if (isRunAt(children, children.size() - retained.size(), retained)) {
+            // Already behind every sibling, as when the c:forEach is the only content of its parent.
+            return;
+        }
+
+        boolean suppressEvents = ComponentSupport.suppressViewModificationEvents(context);
+
+        if (suppressEvents) {
+            // Moving a component within its parent is no view modification, so it publishes no events, composite
+            // components included: their subtree stays as built.
+            context.setProcessingEvents(false);
+        }
+
+        try {
+            for (UIComponent child : retained) {
+                children.remove(child);
+                children.add(child);
+            }
+        } finally {
+            if (suppressEvents) {
+                context.setProcessingEvents(true);
+            }
+        }
+    }
+
+    /**
+     * Whether the given children hold the retained ones, in order and nothing in between, from the given index on.
+     */
+    private static boolean isRunAt(List<UIComponent> children, int index, List<UIComponent> retained) {
+        for (int i = 0; i < retained.size(); i++) {
+            if (children.get(index + i) != retained.get(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

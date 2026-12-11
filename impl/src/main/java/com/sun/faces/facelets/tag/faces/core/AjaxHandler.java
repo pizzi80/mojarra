@@ -28,9 +28,7 @@ import java.util.List;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
-import jakarta.el.ELContext;
 import jakarta.el.MethodExpression;
-import jakarta.el.MethodNotFoundException;
 import jakarta.el.ValueExpression;
 import jakarta.faces.application.Application;
 import jakarta.faces.application.ResourceHandler;
@@ -58,6 +56,7 @@ import com.sun.faces.facelets.tag.TagHandlerImpl;
 import com.sun.faces.facelets.tag.composite.BehaviorHolderWrapper;
 import com.sun.faces.facelets.tag.composite.RetargetedAjaxBehavior;
 import com.sun.faces.facelets.tag.faces.CompositeComponentTagHandler;
+import com.sun.faces.facelets.tag.faces.ListenerMethodInvoker;
 import com.sun.faces.renderkit.RenderKitUtils;
 
 /**
@@ -316,7 +315,7 @@ public final class AjaxHandler extends TagHandlerImpl implements BehaviorHolderA
         if (null != listener) {
             behavior.addAjaxBehaviorListener(
                     new AjaxBehaviorListenerImpl(listener.getMethodExpression(ctx, Object.class, new Class<?>[] { AjaxBehaviorEvent.class }),
-                            listener.getMethodExpression(ctx, Object.class, new Class<?>[] {})));
+                            listener.getMethodExpression(ctx, Object.class, new Class<?>[] {}), listener.toString()));
         }
 
         return behavior;
@@ -366,24 +365,20 @@ class AjaxBehaviorListenerImpl implements AjaxBehaviorListener, Serializable {
 
     private MethodExpression oneArgListener;
     private MethodExpression noArgListener;
+    private String listener;
 
     // Necessary for state saving
     public AjaxBehaviorListenerImpl() {
     }
 
-    public AjaxBehaviorListenerImpl(MethodExpression oneArg, MethodExpression noArg) {
+    public AjaxBehaviorListenerImpl(MethodExpression oneArg, MethodExpression noArg, String listener) {
         oneArgListener = oneArg;
         noArgListener = noArg;
+        this.listener = listener;
     }
 
     @Override
     public void processAjaxBehavior(AjaxBehaviorEvent event) throws AbortProcessingException {
-        final ELContext elContext = FacesContext.getCurrentInstance().getELContext();
-        try {
-            noArgListener.invoke(elContext, RIConstants.EMPTY_METH_ARGS);
-        } catch (MethodNotFoundException | IllegalArgumentException mnfe) {
-            // Attempt to call public void method(AjaxBehaviorEvent event)
-            oneArgListener.invoke(elContext, new Object[] { event });
-        }
+        ListenerMethodInvoker.invoke(FacesContext.getCurrentInstance(), listener, oneArgListener, noArgListener, event);
     }
 }

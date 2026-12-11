@@ -185,9 +185,9 @@ public class NavigationCase {
      */
     public URL getBookmarkableURL(FacesContext context) throws MalformedURLException {
         ExternalContext extContext = context.getExternalContext();
-        
-        return new URL(extContext.getRequestScheme(), extContext.getRequestServerName(), extContext.getRequestServerPort(),
-                context.getApplication().getViewHandler().getBookmarkableURL(context, getToViewId(context), getParameters(), isIncludeViewParams()));
+
+        return new URL(extContext.getRequestScheme(), extContext.getRequestServerName(), extContext.getRequestServerPort(), context.getApplication()
+                .getViewHandler().getBookmarkableURL(context, getToViewId(context), evaluateExpressions(context, getParameters()), isIncludeViewParams()));
     }
 
     /**

@@ -22,6 +22,10 @@ import static com.sun.faces.RIConstants.DYNAMIC_COMPONENT;
 import static com.sun.faces.RIConstants.RENDERED_TAGS;
 import static com.sun.faces.RIConstants.VIEW_REBUILT_AT_RENDER;
 import static com.sun.faces.config.WebConfiguration.BooleanWebContextInitParameter.RestoreBuildTimeDecisions;
+import static com.sun.faces.context.StateContext.addDynamicChild;
+import static com.sun.faces.context.StateContext.markDynamicallyAdded;
+import static com.sun.faces.context.StateContext.markIfAlreadyInPlace;
+import static com.sun.faces.context.StateContext.placeDynamicChildren;
 import static com.sun.faces.util.ComponentStruct.ADD;
 import static com.sun.faces.util.ComponentStruct.REMOVE;
 import static com.sun.faces.util.Util.isEmpty;
@@ -55,10 +59,12 @@ import jakarta.faces.component.UIComponent;
 import jakarta.faces.component.UIData;
 import jakarta.faces.component.UIForm;
 import jakarta.faces.component.UIViewRoot;
+import jakarta.faces.component.UniqueIdVendor;
 import jakarta.faces.component.visit.VisitContext;
 import jakarta.faces.component.visit.VisitHint;
 import jakarta.faces.component.visit.VisitResult;
 import jakarta.faces.context.FacesContext;
+import jakarta.faces.event.PostAddToViewEvent;
 import jakarta.faces.render.ResponseStateManager;
 import jakarta.faces.view.StateManagementStrategy;
 
@@ -96,7 +102,13 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
             + " evaluate to the same value while the postback is restored as it did while the response was rendered, and the items a c:forEach"
             + " iterated must still hold the rows it produced. Hold what they depend on in a @ViewScoped bean, or recompute it from the relevant"
             + " request parameters in the @PostConstruct of the request scoped one, or set the " + RestoreBuildTimeDecisions.getQualifiedName()
-            + " context parameter to true.";
+            + " context parameter to true. A PostAddToViewEvent listener which adds components must add the same ones on every build of the view,"
+            + " so it must not depend on a value which changes between two postbacks, such as a value which an action sets.";
+
+    /**
+     * Separates the tag from the class in the key of a component which a build added without a tag.
+     */
+    static final String UNTAGGED_KEY_SEPARATOR = "/";
 
     /**
      * Reported for the components the rendered view held which the rebuilt one does not, shared by the report which
@@ -118,12 +130,13 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
             + " which is therefore decoded by nothing: {3}." + REMEDY;
 
     /**
-     * Reported for the client ids another tag occupies in the rebuilt view than the one that rendered them.
+     * Reported for the client ids another component occupies in the rebuilt view than the one that rendered them.
      */
     static final String REBUILT_FROM_ANOTHER_TAG_REPORT = "The view rebuilt for this postback holds {0} {0,choice,1#client id|1<client ids}"
-            + " built from another tag than the one the response was rendered from, so the state saved by one tag is restored into the"
-            + " component of another: {1}. The"
-            + " facelet may also have been edited since the response was rendered, which moves every tag." + REMEDY;
+            + " on another component than the one the response was rendered from, so the state saved by one component is restored into"
+            + " another: {1}. A component counts as another when it was built from another tag, or when a build added it without a tag and"
+            + " its class or the tag above it differs. The facelet may also have been edited since the response was rendered, which moves"
+            + " every tag." + REMEDY;
 
     /**
      * Constructor.
@@ -199,36 +212,19 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
             for (Object savedAction : savedActions) {
                 ComponentStruct action = new ComponentStruct();
                 action.restoreState(context, savedAction);
+                boolean kept = true;
                 if (ADD.equals(action.getAction())) {
                     restoreDynamicAdd(context, stateMap, action, componentIndex);
-                }
-                if (REMOVE.equals(action.getAction())) {
-                    restoreDynamicRemove(context, action, componentIndex);
+                } else if (REMOVE.equals(action.getAction())) {
+                    kept = restoreDynamicRemove(context, action, componentIndex);
                 }
                 // The saved list is already pruned (see saveDynamicActions), so just rebuild the live list in order.
-                actions.add(action);
+                if (kept) {
+                    actions.add(action);
+                }
             }
+            placeDynamicChildren(actions, componentIndex);
         }
-    }
-
-    /**
-     * Returns the index the given action's child must be restored at. The action carries it, as the component
-     * does not necessarily survive to hold it: a facelet-created child which was dynamically moved to another
-     * parent is deleted and recreated by the facelet refresh, losing its marker. The marker on the component
-     * is only consulted for state saved before the action carried the index.
-     *
-     * @param struct the component struct.
-     * @param child the child being restored.
-     * @return the index within the parent's children, or {@link ComponentStruct#APPEND} to append.
-     */
-    private static int indexOf(ComponentStruct struct, UIComponent child) {
-        if (struct.getIndex() != ComponentStruct.APPEND) {
-            return struct.getIndex();
-        }
-        if (child.getAttributes().get(DYNAMIC_COMPONENT) instanceof Integer index) {
-            return index;
-        }
-        return ComponentStruct.APPEND;
     }
 
     /**
@@ -248,14 +244,8 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
         if (parent != null) {
             UIComponent child = componentIndex.get(struct.getClientId());
 
-            /*
-             * The buildView reapply that runs earlier in restoreView preserves programmatically-added
-             * children across the facelet refresh in their original order, so the child often already sits
-             * correctly under its parent. In that case skip the remove + re-add: getChildren().remove and
-             * getChildren().add each scan for the child (O(n) indexOf), i.e. O(n^2) over a large dynamic
-             * subtree, only to reproduce the position it already holds.
-             */
-            boolean alreadyInPlace = child != null && struct.getFacetName() == null && child.getParent() == parent;
+            boolean alreadyInPlace = child != null && struct.getFacetName() == null
+                && markIfAlreadyInPlace(parent, child, struct);
 
             /*
              * If Facelets engine restored the child before us we are going to use it, but we need to remove it before we can add it
@@ -292,26 +282,13 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
              * Now if we have the child we are going to add it back in.
              */
             if (child != null) {
-                if (alreadyInPlace) {
-                    // Child survived the facelet refresh under this parent; leave it where it is. The
-                    // bookkeeping below still runs.
-                } else if (struct.getFacetName() != null) {
-                    parent.getFacets().put(struct.getFacetName(), child);
-                    child.getAttributes().put(DYNAMIC_COMPONENT, child.getParent().getChildren().indexOf(child));
-                } else {
-                    int childIndex = indexOf(struct, child);
-                    child.setId(struct.getId());
-                    int storedIndex;
-                    if (childIndex >= parent.getChildCount() || childIndex == -1) {
-                        parent.getChildren().add(child);
-                        storedIndex = parent.getChildCount() - 1;
+                if (!alreadyInPlace) {
+                    if (struct.getFacetName() != null) {
+                        parent.getFacets().put(struct.getFacetName(), child);
+                        markDynamicallyAdded(child, ComponentStruct.APPEND);
                     } else {
-                        parent.getChildren().add(childIndex, child);
-                        storedIndex = childIndex;
+                        addDynamicChild(parent, child, struct);
                     }
-                    child.getClientId();
-                    // Position the child was added at; avoids an O(n) getChildren().indexOf(child) per dynamic add.
-                    child.getAttributes().put(DYNAMIC_COMPONENT, storedIndex);
                 }
                 stateContext.getDynamicComponents().put(struct.getClientId(), child);
                 if (child.getChildCount() == 0 && child.getFacetCount() == 0) {
@@ -330,8 +307,10 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
      *
      * @param context the Faces context.
      * @param struct the component struct.
+     * @param componentIndex the components of the view by client ID.
+     * @return whether the view held the component, which is then removed.
      */
-    private void restoreDynamicRemove(FacesContext context, ComponentStruct struct, Map<String, UIComponent> componentIndex) {
+    private boolean restoreDynamicRemove(FacesContext context, ComponentStruct struct, Map<String, UIComponent> componentIndex) {
         if (LOGGER.isLoggable(Level.FINEST)) {
             LOGGER.finest("FaceletPartialStateManagementStrategy.restoreDynamicRemove");
         }
@@ -347,7 +326,9 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
             	parent.getChildren().remove(child);
             }
             componentIndex.remove(struct.getClientId());
+            return true;
         }
+        return false;
     }
 
     /**
@@ -401,11 +382,7 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
                         String cid = target.getClientId(context1.getFacesContext());
                         Object stateObj = state.get(cid);
                         if (stateObj != null && !stateContext.componentAddedDynamically(target)) {
-                            boolean restoreStateNow = true;
-                            if (stateObj instanceof StateHolderSaver) {
-                                restoreStateNow = !((StateHolderSaver) stateObj).componentAddedDynamically();
-                            }
-                            if (restoreStateNow) {
+                            if (!(stateObj instanceof StateHolderSaver)) {
                                 try {
                                     target.restoreState(context1.getFacesContext(), stateObj);
                                 } catch (Exception e) {
@@ -427,8 +404,6 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
                 stateContext.setHasDynamicComponents(true);
                 stateContext.setTrackViewModifications(true);
             }
-        } else {
-            viewRoot = null;
         }
         context.setProcessingEvents(processingEvents);
         return viewRoot;
@@ -463,12 +438,9 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
      * them is ever built.
      *
      * <p>
-     * Only a component a facelet built carries one, and only such a component is worth comparing across the two
-     * builds: a build time condition governs which tags are applied, so it can add or drop only what a tag built. A
-     * component the facelet did not build - the view root, a component resource, anything added programmatically -
-     * holds no tag, and one of those left without an id of its own does not even hold a stable client id:
-     * {@link UIViewRoot#createUniqueId(FacesContext, String)} numbers it from a counter which the view root's state
-     * restores past the number the rebuild reached, so it is numbered anew on every request.
+     * Only a component a facelet built carries one. A build time condition governs which tags are applied, so it can
+     * add or drop only what a tag built. A component which a build added without a tag, such as from a
+     * {@link PostAddToViewEvent} listener, is compared by {@link #keyOf(UIComponent, boolean)}.
      * </p>
      *
      * @param component the component.
@@ -476,6 +448,67 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
      */
     static String tagOf(UIComponent component) {
         return (String) component.getAttributes().get(ComponentSupport.MARK_CREATED);
+    }
+
+    /**
+     * The key of a component which a build added without a tag, such as from a {@link PostAddToViewEvent}
+     * listener: the tag of the nearest component a tag built, followed by the class of the given component.
+     *
+     * <p>
+     * Such a component is compared across the two builds only when it holds a stable client id: it has an id of its
+     * own, and so has every naming container between it and the component a tag built. One left without an id of its
+     * own is numbered from a counter which the state of the view restores past the number the rebuild reached, so it
+     * is numbered anew on every request. A component with no ancestor which a tag built, such as the view root or a
+     * component resource, is not compared either.
+     * </p>
+     *
+     * @param component the component, which no tag built.
+     * @return the key to compare the given component by, or {@code null} when it is not compared.
+     */
+    static String untaggedKeyOf(UIComponent component) {
+        if (!hasIdOfItsOwn(component)) {
+            return null;
+        }
+
+        for (UIComponent parent = component.getParent(); parent != null; parent = parent.getParent()) {
+            String parentTag = tagOf(parent);
+            if (parentTag != null) {
+                return parentTag + UNTAGGED_KEY_SEPARATOR + component.getClass().getName();
+            }
+            if (parent instanceof NamingContainer && !hasIdOfItsOwn(parent)) {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param component the component.
+     * @return true when the given component has an id of its own, rather than none or one prefixed with
+     *         {@link UIViewRoot#UNIQUE_ID_PREFIX}, as {@link UniqueIdVendor#createUniqueId(FacesContext, String)} generates.
+     */
+    private static boolean hasIdOfItsOwn(UIComponent component) {
+        String id = component.getId();
+        return id != null && !id.startsWith(UIViewRoot.UNIQUE_ID_PREFIX);
+    }
+
+    /**
+     * The key a component is compared by across the two builds: the tag it was built from, or the key of
+     * {@link #untaggedKeyOf(UIComponent)} for a component which a build added without a tag. An untagged component
+     * added after the build is not compared, as the dynamic actions saved with the view restore it.
+     *
+     * @param component the component.
+     * @param addedDynamically whether the given component was added after the build.
+     * @return the key to compare the given component by, or {@code null} when it is not compared.
+     */
+    static String keyOf(UIComponent component, boolean addedDynamically) {
+        String tag = tagOf(component);
+        if (tag != null || addedDynamically) {
+            return tag;
+        }
+
+        return untaggedKeyOf(component);
     }
 
     /**
@@ -520,8 +553,8 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
      * The client ids the rendered view held which the rebuilt one does not, so that the state saved for them is
      * restored into nothing and a value submitted for them is decoded by nothing.
      *
-     * @param renderedTags the tag per client id of the view that rendered the response.
-     * @param rebuiltTags the tag per client id of the view rebuilt for this postback.
+     * @param renderedTags the key per client id of the view that rendered the response, as {@link #keyOf(UIComponent, boolean)} gives it.
+     * @param rebuiltTags the key per client id of the view rebuilt for this postback.
      * @return the client ids that were not rebuilt.
      */
     static List<String> clientIdsNotRebuilt(Map<String, String> renderedTags, Map<String, String> rebuiltTags) {
@@ -535,13 +568,14 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
     }
 
     /**
-     * The client ids another tag occupies in the rebuilt view than the one that rendered them, so that the state
-     * saved by one tag is restored into the component of another. Two tags sharing a client id is legitimate as long
-     * as only one of them is ever built, which a build time conditional deciding differently breaks.
+     * The client ids another component occupies in the rebuilt view than the one that rendered them, so that the state
+     * saved by one component is restored into another. Two components sharing a client id is legitimate as long as only
+     * one of them is ever built, which a build time conditional or a {@link PostAddToViewEvent} listener deciding
+     * differently breaks.
      *
-     * @param renderedTags the tag per client id of the view that rendered the response.
-     * @param rebuiltTags the tag per client id of the view rebuilt for this postback.
-     * @return the client ids that were rebuilt from another tag.
+     * @param renderedTags the key per client id of the view that rendered the response, as {@link #keyOf(UIComponent, boolean)} gives it.
+     * @param rebuiltTags the key per client id of the view rebuilt for this postback.
+     * @return the client ids that were rebuilt as another component.
      */
     static List<String> clientIdsRebuiltFromAnotherTag(Map<String, String> renderedTags, Map<String, String> rebuiltTags) {
         List<String> clientIds = new ArrayList<>();
@@ -556,9 +590,9 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
 
     /**
      * Report where the view rebuilt for this postback holds another component than the one the response was rendered
-     * from, which is what a build time conditional evaluating to another value than it did produces. The state of such
-     * a component is restored into nothing or into the wrong component, and a value submitted for it is decoded by
-     * neither, none of which fails loudly on its own.
+     * from, which a build time conditional evaluating to another value, or a {@link PostAddToViewEvent} listener adding
+     * other components, produces. The state of such a component is restored into nothing or into the wrong
+     * component, and a value submitted for it is decoded by neither, none of which fails loudly on its own.
      *
      * @param context the Faces context.
      * @param viewRoot the view root.
@@ -572,14 +606,15 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
         }
 
         Map<String, String> rebuiltTags = new HashMap<>(renderedTags.size());
+        StateContext stateContext = StateContext.getStateContext(context);
         VisitContext visitContext = VisitContext.createVisitContext(context, null, SKIP_ITERATION_HINT);
         viewRoot.visitTree(visitContext, (context1, target) -> {
             if (target.isTransient()) {
                 return VisitResult.REJECT;
             }
-            String tag = tagOf(target);
-            if (tag != null && holdsStableClientId(context1.getFacesContext(), target)) {
-                rebuiltTags.put(target.getClientId(context1.getFacesContext()), tag);
+            String key = keyOf(target, stateContext.componentAddedDynamically(target));
+            if (key != null && holdsStableClientId(context1.getFacesContext(), target)) {
+                rebuiltTags.put(target.getClientId(context1.getFacesContext()), key);
             }
             return ACCEPT;
         });
@@ -635,13 +670,29 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
     }
 
     /**
+     * Key the saved state of the component of the given dynamic action by the same client ID instance as the action
+     * holds. Both end up in the same serialized view state. Java serialization writes each distinct <code>String</code>
+     * instance in full, and writes the same instance again only as a back reference. The entry is removed before it is
+     * put again, because {@link Map#put(Object, Object)} keeps the existing key instance.
+     *
+     * @param action the saved dynamic action.
+     * @param stateMap the saved states of the components by client ID.
+     */
+    private static void reuseClientIdOf(ComponentStruct action, Map<String, Object> stateMap) {
+        Object componentState = stateMap.remove(action.getClientId());
+        if (componentState != null) {
+            stateMap.put(action.getClientId(), componentState);
+        }
+    }
+
+    /**
      * Save the dynamic actions.
      *
      * @param context the Faces context.
      * @param stateContext the state context.
      * @param stateMap the state.
      */
-    private void saveDynamicActions(FacesContext context, StateContext stateContext, Map<String, Object> stateMap) {
+    static void saveDynamicActions(FacesContext context, StateContext stateContext, Map<String, Object> stateMap) {
         if (LOGGER.isLoggable(Level.FINEST)) {
             LOGGER.finest("FaceletPartialStateManagementStrategy.saveDynamicActions");
         }
@@ -649,7 +700,7 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
         List<ComponentStruct> actions = stateContext.getDynamicActions();
         Map<String, UIComponent> componentMap = stateContext.getDynamicComponents();
 
-        if (actions != null) {
+        if (!isEmpty(actions)) {
             // Actions are recorded raw (append-only) per event; collapse redundant add/remove pairs once here.
             List<ComponentStruct> prunedActions = StateContext.pruneDynamicActions(actions);
             List<Object> savedActions = new ArrayList<>(prunedActions.size());
@@ -666,9 +717,12 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
                         action.setIndex(index);
                     }
                     savedActions.add(action.saveState(context));
+                    reuseClientIdOf(action, stateMap);
                 }
             }
-            stateMap.put(DYNAMIC_ACTIONS, savedActions);
+            if (!savedActions.isEmpty()) {
+                stateMap.put(DYNAMIC_ACTIONS, savedActions);
+            }
         }
     }
 
@@ -711,17 +765,18 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
             VisitResult result = VisitResult.ACCEPT;
             Object stateObj;
             if (!target.isTransient()) {
-                if (stateContext.componentAddedDynamically(target)) {
+                boolean addedDynamically = stateContext.componentAddedDynamically(target);
+                if (addedDynamically) {
                     target.getAttributes().put(DYNAMIC_COMPONENT, target.getParent().getChildren().indexOf(target));
                     stateObj = new StateHolderSaver(finalContext, target);
                 } else {
                     stateObj = target.saveState(context1.getFacesContext());
                 }
-                String tag = renderedTags != null ? tagOf(target) : null;
-                if (tag != null || stateObj != null) {
+                String key = renderedTags != null ? keyOf(target, addedDynamically) : null;
+                if (key != null || stateObj != null) {
                     String clientId = target.getClientId(context1.getFacesContext());
-                    if (tag != null && holdsStableClientId(context1.getFacesContext(), target)) {
-                        renderedTags.put(clientId, tag);
+                    if (key != null && holdsStableClientId(context1.getFacesContext(), target)) {
+                        renderedTags.put(clientId, key);
                     }
                     if (stateObj != null) {
                         stateMap.put(clientId, stateObj);
@@ -740,6 +795,6 @@ public class FaceletPartialStateManagementStrategy extends StateManagementStrate
         SavedBuildTimeDecisions.save(context, stateMap);
         saveDynamicActions(context, stateContext, stateMap);
         StateContext.release(context);
-        return new Object[] { null, stateMap };
+        return new Object[] { null, stateMap.isEmpty() ? null : stateMap };
     }
 }

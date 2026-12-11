@@ -17,7 +17,7 @@
 package jakarta.faces.application;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -71,7 +71,7 @@ public enum SharedUtils { ;
 
     static Map<String, List<String>> evaluateExpressions(FacesContext context, Map<String, List<String>> map) {
         if (map != null && !map.isEmpty()) {
-            Map<String, List<String>> ret = new HashMap<>(Util.calculateMapCapacity(map.size()));
+            Map<String, List<String>> ret = new LinkedHashMap<>(map.size(), 1.0f);
             for (Map.Entry<String, List<String>> entry : map.entrySet()) {
                 ret.put(entry.getKey(), evaluateExpressions(context, entry.getValue()));
             }
@@ -84,15 +84,17 @@ public enum SharedUtils { ;
 
     static List<String> evaluateExpressions(FacesContext context, List<String> values) {
         if (!values.isEmpty()) {
-            final Application app = context.getApplication();
-            final List<String> ret = new ArrayList<>(values.size());
+            List<String> ret = new ArrayList<>(values.size());
+            Application app = context.getApplication();
             for (String val : values) {
                 if (val != null) {
                     String value = val.trim();
-                    if (isExpression(value)) {
+                    if (isExpression(val)) {
                         value = app.evaluateExpressionGet(context, value, String.class);
                     }
-                    ret.add(value);
+                    if (value != null) {
+                        ret.add(value);
+                    }
                 }
             }
 

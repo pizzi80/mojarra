@@ -18,7 +18,7 @@ package com.sun.faces.facelets.tag.jstl.core;
 
 import java.io.IOException;
 
-import com.sun.faces.facelets.tag.TagHandlerImpl;
+import com.sun.faces.facelets.tag.DecidingTagHandler;
 
 import jakarta.faces.component.UIComponent;
 import jakarta.faces.view.facelets.FaceletContext;
@@ -28,7 +28,7 @@ import jakarta.faces.view.facelets.TagConfig;
 /**
  * @author Jacob Hookom
  */
-public final class CatchHandler extends TagHandlerImpl {
+public final class CatchHandler extends DecidingTagHandler {
 
     private final TagAttribute var;
 
@@ -41,15 +41,40 @@ public final class CatchHandler extends TagHandlerImpl {
     }
 
     @Override
-    public void apply(FaceletContext ctx, UIComponent parent) throws IOException {
+    protected boolean isDeciding() {
+        return true;
+    }
+
+    /**
+     * Applies the body and catches what it throws. Where the body was cut short when the view was rendered, its tags
+     * decide for themselves rather than replay, so that the restore cuts it short at the same point. That holds as
+     * long as what threw still throws during the restore, which state of the request need not.
+     */
+    @Override
+    protected void applyDecision(FaceletContext ctx, UIComponent parent) throws IOException {
         markUnreproducibleBuild(ctx);
+        String key = decisionKey(ctx);
+        boolean caughtWhenRendered = Boolean.TRUE.equals(replayBuildTimeDecision(ctx, key, Boolean.class));
+        boolean caught = false;
+
+        if (caughtWhenRendered) {
+            pauseBuildTimeDecisionReplay(ctx);
+        }
+
         try {
             nextHandler.apply(ctx, parent);
         } catch (Exception e) {
+            caught = true;
             if (var != null) {
                 ctx.setAttribute(var.getValue(ctx), e);
             }
+        } finally {
+            if (caughtWhenRendered) {
+                resumeBuildTimeDecisionReplay(ctx);
+            }
         }
+
+        saveBuildTimeDecision(ctx, key, caught);
     }
 
 }

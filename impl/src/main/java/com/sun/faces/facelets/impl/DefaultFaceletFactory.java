@@ -36,6 +36,8 @@ import java.io.OutputStreamWriter;
 import java.io.UnsupportedEncodingException;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -94,6 +96,7 @@ public class DefaultFaceletFactory {
     private ResourceManager manager;
     private URL baseUrl;
     private String baseUrlAsString;
+    private String realPathUrlAsString;
     private String[] faceletResourceSuffixes;
     private long refreshPeriodInMillis;
     private FaceletCache<DefaultFacelet> cache;
@@ -119,7 +122,7 @@ public class DefaultFaceletFactory {
         this.compiler = compiler;
         cachePerContract = new ConcurrentHashMap<>();
         this.manager = ApplicationAssociate.getInstance(externalContext).getResourceManager();
-        initResourceResolution(resolver, config.getFaceletResourceSuffixes());
+        initResourceResolution(resolver, config.getFaceletResourceSuffixes(), externalContext.getRealPath("/"));
         this.idMappers = config.isOptionEnabled(UseFaceletsID) ? null : new Cache<>(new IdMapperFactory());
         this.refreshPeriodInMillis = refreshPeriodInSeconds >= 0 ? refreshPeriodInSeconds * 1000 : -1;
         if (log.isLoggable(Level.FINE)) {
@@ -137,18 +140,39 @@ public class DefaultFaceletFactory {
      * Installs everything {@link #resolveURL(URL, String)} needs to resolve a path and to decide whether the result is
      * a Facelet of this application.
      *
+     * <p>
+     * The webapp root is known by two urls. The first is the one the resolver returns for {@code /}. The second is the
+     * file url of the real path of {@code /}, for a container that returns a url of another scheme for a directory than
+     * for a file within it, such as GlassFish returning {@code jndi:} for the former and {@code file:} for the latter.
+     *
      * @param resolver the resolver to look webapp relative paths up with.
      * @param faceletResourceSuffixes the suffixes a Facelet resource may have.
+     * @param realPath the real path of the webapp root, or null if the webapp is not exploded on disk.
      */
-    void initResourceResolution(DefaultResourceResolver resolver, String[] faceletResourceSuffixes) {
+    void initResourceResolution(DefaultResourceResolver resolver, String[] faceletResourceSuffixes, String realPath) {
         this.resolver = resolver;
         this.faceletResourceSuffixes = faceletResourceSuffixes;
         baseUrl = resolver.resolveUrl("/");
-        baseUrlAsString = baseUrl.toExternalForm();
+        baseUrlAsString = withTrailingSlash(baseUrl.toExternalForm());
+        realPathUrlAsString = realPath == null ? null : toDirectoryUrl(realPath);
+    }
 
-        if (!baseUrlAsString.endsWith("/")) {
-            baseUrlAsString += "/";
+    /**
+     * Returns the file url of the given directory in the form {@link File#toURI()} gives it, with the path made
+     * canonical, as a container serving a file out of that directory does. Returns null if the path cannot be made
+     * canonical, which leaves the resolver url the only webapp root.
+     */
+    private static String toDirectoryUrl(String realPath) {
+        try {
+            return withTrailingSlash(new File(realPath).getCanonicalFile().toURI().toURL().toExternalForm());
+        } catch (IOException e) {
+            log.log(Level.FINE, e, () -> "Cannot express real path " + realPath + " as a webapp root url");
+            return null;
         }
+    }
+
+    private static String withTrailingSlash(String url) {
+        return url.endsWith("/") ? url : url + '/';
     }
 
     public DefaultResourceResolver getResourceResolver() {
@@ -251,7 +275,7 @@ public class DefaultFaceletFactory {
     private void requireWithinApplicationRoot(URL source, URL url, String path) throws FacesFileNotFoundException {
         String urlAsString = url.toExternalForm();
 
-        if (!urlAsString.startsWith(baseUrlAsString) && !urlAsString.startsWith(getResourceRoot(source.toExternalForm()))) {
+        if (getWebappPath(urlAsString) == null && !urlAsString.startsWith(getResourceRoot(source.toExternalForm()))) {
             throw new FacesFileNotFoundException(path + " is not within the application root");
         }
     }
@@ -372,8 +396,16 @@ public class DefaultFaceletFactory {
      * @return the webapp relative path, or null.
      */
     private String getWebappPath(URL url) {
-        String urlAsString = url.toExternalForm();
-        return urlAsString.startsWith(baseUrlAsString) ? urlAsString.substring(baseUrlAsString.length()) : null;
+        return getWebappPath(url.toExternalForm());
+    }
+
+    private String getWebappPath(String urlAsString) {
+        String webappPath = stripRoot(urlAsString, baseUrlAsString);
+        return webappPath != null ? webappPath : stripRoot(urlAsString, realPathUrlAsString);
+    }
+
+    private static String stripRoot(String urlAsString, String root) {
+        return root != null && urlAsString.startsWith(root) ? urlAsString.substring(root.length()) : null;
     }
 
     /**
@@ -413,6 +445,35 @@ public class DefaultFaceletFactory {
 
     public Facelet getMetadataFacelet(FacesContext context, URL url) throws IOException {
         return getCache(context).getViewMetadataFacelet(url);
+    }
+
+    /**
+     * @return false when every facelet cache in use is the default one with refreshing disabled. Then a compiled facelet
+     * is never replaced.
+     */
+    public boolean canRefresh() {
+        return canRefresh(cache, cachePerContract == null ? Collections.emptyList() : cachePerContract.values());
+    }
+
+    /**
+     * @param cache the facelet cache of the application.
+     * @param contractCaches the facelet caches of the resource library contracts in use.
+     * @return true unless every given cache is the default one with refreshing disabled.
+     */
+    static boolean canRefresh(FaceletCache<DefaultFacelet> cache, Collection<FaceletCache<DefaultFacelet>> contractCaches) {
+        if (!neverExpires(cache)) {
+            return true;
+        }
+        for (FaceletCache<DefaultFacelet> contractCache : contractCaches) {
+            if (!neverExpires(contractCache)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean neverExpires(FaceletCache<DefaultFacelet> faceletCache) {
+        return faceletCache instanceof DefaultFaceletCache && ((DefaultFaceletCache) faceletCache).neverExpires();
     }
 
     public boolean needsToBeRefreshed(URL url) {
@@ -586,7 +647,7 @@ public class DefaultFaceletFactory {
      * @throws ELException
      */
     private DefaultFacelet createFacelet(URL url) throws IOException {
-        return createFacelet(url, null);
+        return createFacelet(url, null, false);
     }
 
     /**
@@ -594,8 +655,8 @@ public class DefaultFaceletFactory {
      * temporary file, so its alias is a key the application scoped {@link #idMappers} cache would never see again: it
      * gets its own mapper instead.
      */
-    private DefaultFacelet createFabricatedFacelet(URL url) throws IOException {
-        return createFacelet(url, createFabricatedIdMapper());
+    DefaultFacelet createFabricatedFacelet(URL url) throws IOException {
+        return createFacelet(url, createFabricatedIdMapper(), true);
     }
 
     /**
@@ -606,21 +667,22 @@ public class DefaultFaceletFactory {
         return idMappers == null ? null : IdMapper.numbered(fabricatedFaceletCount.incrementAndGet());
     }
 
-    private DefaultFacelet createFacelet(URL url, IdMapper ownIdMapper) throws IOException {
+    private DefaultFacelet createFacelet(URL url, IdMapper ownIdMapper, boolean fabricated) throws IOException {
         if (log.isLoggable(Level.FINE)) {
             log.fine("Creating Facelet for: " + url);
         }
         String alias = getAlias(url);
         try {
             FaceletHandler h = compiler.compile(url, alias);
-            return new DefaultFacelet(this, compiler.createExpressionFactory(), url, alias, h, ownIdMapper);
+            return new DefaultFacelet(this, compiler.createExpressionFactory(), url, alias, h, ownIdMapper, fabricated);
         } catch (FileNotFoundException fnfe) {
             throw new FileNotFoundException("Facelet " + alias + " not found at: " + url.toExternalForm());
         }
     }
 
-    private String getAlias(URL url) {
-        return '/' + url.getFile().replaceFirst(quote(baseUrl.getFile()), "");
+    String getAlias(URL url) {
+        String webappPath = getWebappPath(url);
+        return '/' + (webappPath != null ? webappPath : url.getFile().replaceFirst(quote(baseUrl.getFile()), ""));
     }
 
     private DefaultFacelet createMetadataFacelet(URL url) throws IOException {

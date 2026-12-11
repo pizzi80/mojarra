@@ -71,6 +71,45 @@ public abstract class FaceletContextImplBase extends FaceletContext {
     }
 
     /**
+     * Returns the key which tells the iteration a tag is about to start apart from the other iterations started where
+     * the tag is applied. Generating it counts an application of the tag, so every build must generate it for the same
+     * applications, also for one which does not go on to iterate the body.
+     *
+     * @param tagId the tag id of the iterating tag
+     * @return the key to pass to {@link #startIteration(String)}, or {@code null} in implementations that count per
+     *         application only
+     */
+    public String iterationKey(String tagId) {
+        return null;
+    }
+
+    /**
+     * Starts an iteration over the body of a tag, inside the current one if any. Until {@link #stopIteration()}, the
+     * unique ids which tags generate are counted per row which {@link #startIterationRow(int)} names, so that a tag
+     * generates the same id for the same row in every build of a view, whichever rows a build skips. Implementations
+     * that count per application only ignore this.
+     *
+     * @param key the key {@link #iterationKey(String)} generated for the iterating tag
+     */
+    public void startIteration(String key) {
+    }
+
+    /**
+     * Starts a row of the iteration {@link #startIteration(String)} started.
+     *
+     * @param row the zero based number of the row among those the iteration walks
+     */
+    public void startIterationRow(int row) {
+    }
+
+    /**
+     * Stops the iteration {@link #startIteration(String)} started, so that the enclosing one goes on counting where it
+     * was.
+     */
+    public void stopIteration() {
+    }
+
+    /**
      * Returns the alias the {@link IdMapper} in effect for this build gives to the given id, or the id itself when no
      * mapper is in effect. The mapper is fixed for the duration of a build, so an implementation that resolves it once
      * answers this without the lookup in {@link jakarta.faces.context.FacesContext#getAttributes()} that this default

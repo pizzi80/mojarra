@@ -30,17 +30,20 @@ import static java.util.logging.Level.FINE;
 import static java.util.logging.Level.FINEST;
 import static java.util.logging.Level.WARNING;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.security.SecureRandom;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
 
 import jakarta.faces.FacesException;
 import jakarta.faces.component.UIViewRoot;
@@ -63,6 +66,8 @@ import com.sun.faces.util.Util;
 public class ServerSideStateHelper extends StateHelper {
 
     private static final Logger LOGGER = FacesLogger.APPLICATION.getLogger();
+
+    private static final int VIEW_ID_INDEX = 2;
 
     /**
      * Key to store the <code>AtomicInteger</code> used to generate unique state map keys.
@@ -159,7 +164,7 @@ public class ServerSideStateHelper extends StateHelper {
                     }
 
                     Object structure = stateToWrite[0];
-                    Object savedState = handleSaveState(stateToWrite[1]);
+                    Object savedState = stateToWrite[1] == null ? null : handleSaveState(stateToWrite[1]);
 
                     String idInLogicalMap = RequestStateManager.get(ctx, RequestStateManager.LOGICAL_VIEW_MAP);
                     if (idInLogicalMap == null) {
@@ -182,14 +187,7 @@ public class ServerSideStateHelper extends StateHelper {
 
                     id = idInLogicalMap + ':' + idInActualMap;
 
-                    Object[] stateArray = actualMap.get(idInActualMap);
-                    // reuse the array if possible
-                    if (stateArray != null) {
-                        stateArray[0] = structure;
-                        stateArray[1] = savedState;
-                    } else {
-                        actualMap.put(idInActualMap, new Object[] { structure, savedState });
-                    }
+                    actualMap.put(idInActualMap, new Object[] { structure, savedState, viewRoot.getViewId() });
 
                     // always call put/setAttribute as we may be in a clustered environment.
                     sessionMap.put(LOGICAL_VIEW_MAP, logicalMap);
@@ -274,23 +272,38 @@ public class ServerSideStateHelper extends StateHelper {
                 if (actualMap != null) {
                     RequestStateManager.set(ctx, RequestStateManager.LOGICAL_VIEW_MAP, idInLogicalMap);
 
-                    Object[] restoredState = new Object[2];
                     Object[] state = (Object[]) actualMap.get(idInActualMap);
-                    if (state != null) {
-                        restoredState[0] = state[0];
-                        restoredState[1] = state[1];
+                    if (state != null && isSavedForView(state, viewId)) {
+                        Object[] restoredState = { state[0], state[1] };
+
+                        if (state[1] != null) {
+                            try {
+                                restoredState[1] = handleRestoreState(state[1]);
+                            } catch (FacesException e) {
+                                if (e.getCause() instanceof InvalidClassException) {
+                                    // A state serialized by a version with another serialized form expires the view.
+                                    return null;
+                                }
+                                throw e;
+                            }
+                        }
 
                         RequestStateManager.set(ctx, RequestStateManager.ACTUAL_VIEW_MAP, idInActualMap);
-                        if (state.length == 2 && state[1] != null) {
-                            restoredState[1] = handleRestoreState(state[1]);
-                        }
+                        return restoredState;
                     }
-
-                    return restoredState;
                 }
             }
             return null;
         }
+    }
+
+    // --------------------------------------------------------- Private Methods
+
+    /**
+     * A state array without view ID is one of a version which did not store it, and cannot be attributed to a view.
+     */
+    private static boolean isSavedForView(Object[] state, String viewId) {
+        return state.length > VIEW_ID_INDEX && Objects.equals(state[VIEW_ID_INDEX], viewId);
     }
 
     // ------------------------------------------------------- Protected Methods
@@ -307,7 +320,7 @@ public class ServerSideStateHelper extends StateHelper {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(1024);
         ObjectOutputStream oas = null;
         try {
-            oas = serialProvider.createObjectOutputStream(compressViewState ? new GZIPOutputStream(baos, 1024) : baos);
+            oas = serialProvider.createObjectOutputStream(compressViewState ? createCompressingOutputStream(baos, 1024) : baos);
             oas.writeObject(state);
             oas.flush();
         } catch (Exception e) {
@@ -336,11 +349,20 @@ public class ServerSideStateHelper extends StateHelper {
         }
 
         try (ByteArrayInputStream bais = new ByteArrayInputStream((byte[]) state);
-            ObjectInputStream ois = serialProvider.createObjectInputStream(compressViewState ? new GZIPInputStream(bais, 1024) : bais);) {
+            ObjectInputStream ois = serialProvider.createObjectInputStream(inflated(bais));) {
             return ois.readObject();
         } catch (Exception e) {
             throw new FacesException(e);
         }
+    }
+
+    /**
+     * @param bais the serialized state as it was stored in the session
+     * @return the given stream, inflated through a buffer when the state is compressed
+     * @throws IOException if the compressed stream cannot be read
+     */
+    private InputStream inflated(ByteArrayInputStream bais) throws IOException {
+        return compressViewState ? new BufferedInputStream(new GZIPInputStream(bais, 1024)) : bais;
     }
 
     /**

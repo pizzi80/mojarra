@@ -113,6 +113,13 @@ final class DefaultFaceletCache extends FaceletCache<DefaultFacelet> {
         return _metadataFaceletCache.containsKey(url);
     }
 
+    /**
+     * @return true when a cached facelet never expires, so that it is compiled once and then served from the cache.
+     */
+    boolean neverExpires() {
+        return neverExpires;
+    }
+
     private void _unwrapIOException(ExecutionException e) throws IOException {
         Throwable t = e.getCause();
         if (t instanceof IOException) {
@@ -127,6 +134,7 @@ final class DefaultFaceletCache extends FaceletCache<DefaultFacelet> {
         throw new FacesException(t);
     }
 
+    private final boolean neverExpires;
     private final ConcurrentCache<URL, ? extends Record> _faceletCache;
     private final ConcurrentCache<URL, ? extends Record> _metadataFaceletCache;
 

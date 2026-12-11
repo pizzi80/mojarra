@@ -21,10 +21,14 @@ import static com.sun.faces.facelets.tag.faces.ComponentSupport.restoreFullDesce
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.restoreTransientDescendantComponentStates;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.saveDescendantComponentStates;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.saveDescendantInitialComponentStates;
+import static com.sun.faces.component.NestedIterators.isAnyOnRow;
+import static com.sun.faces.component.NestedIterators.isIterator;
 import static com.sun.faces.util.Util.extractFirstNumericSegment;
-import static com.sun.faces.util.Util.isNestedInIterator;
 
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.io.ObjectStreamField;
 import java.io.Serializable;
 import java.sql.ResultSet;
 import java.util.ArrayList;
@@ -34,6 +38,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+
+import com.sun.faces.component.NestedIterators;
 
 import jakarta.el.ValueExpression;
 import jakarta.enterprise.inject.spi.Bean;
@@ -228,23 +234,21 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
 
     /**
      * <p>
-     * Flag indicating whether or not this UIData instance is nested within another UIData instance
+     * The relation of this UIData instance with the iterating components it is nested in and the iterating components
+     * nested in its rows.
      * </p>
      *
      * <p>
      * This is not part of the component state.
      * </p>
      */
-    private Boolean isNested = null;
+    private final NestedIterators nestedIterators = new NestedIterators(this);
 
-    // Per-row transient state of the stateful descendants, keyed by this table's own row-scoped clientId. The value
-    // array is positionally aligned to iterationStatefulList, so save/restore index by position instead of recomputing
-    // a clientId and hashing it per descendant per row. The key must be the clientId rather than the bare row index:
-    // a nested table is one component instance reused across the enclosing table's rows, so a row index alone
-    // identifies the same key under every enclosing row and the rows would overwrite each other's state. This
-    // table's own clientId already carries the enclosing rows' indices, and is computed once per row change rather
-    // than once per descendant per row. Mirrors UIRepeat#childState; saved/restored explicitly in saveState below.
-    private Map<String, SavedState[]> childState;
+    // Per-row transient state of the stateful descendants, keyed by this table's own clientId and then by row index.
+    // A nested table is one component instance reused across the enclosing rows; its clientId carries the enclosing
+    // row indices, so each enclosing row has its own entry, which preDecode() and preEncode() discard independently.
+    // The value array is positionally aligned to iterationStatefulList. Saved/restored explicitly in saveState below.
+    private Map<String, Map<Integer, SavedState[]>> childState;
 
     private Map<String, Object> _rowDeltaStates = new HashMap<>();
     private Map<String, Object> _rowTransientStates = new HashMap<>();
@@ -258,12 +262,15 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
      * {@code iterationResetList} is every descendant under the table's {@link UIColumn} children --
      * all need their cached clientId reset each row; {@code iterationStatefulList} is the
      * {@link EditableValueHolder}/{@link UIForm} subset that actually carries per-row state.
+     * {@code iterationNestedList} is the outermost iterating descendants, which are taken off their row
+     * before the table leaves a row and put back after it enters that row again.
      * {@code null} means not yet collected for the current iteration. Iterating these flat lists
      * replaces the previous per-row recursive tree walk; a read-only table has an empty stateful
      * list, so save is a no-op.
      */
     private transient List<UIComponent> iterationResetList;
     private transient List<UIComponent> iterationStatefulList;
+    private transient List<UIComponent> iterationNestedList;
 
     // -------------------------------------------------------------- Properties
 
@@ -515,6 +522,8 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         // per-row save/restore below needs a context for the row state key either way.
         FacesContext context = getFacesContext();
 
+        parkNestedIterators(context);
+
         // Save current state for the previous row index
         saveDescendantState(context);
 
@@ -548,13 +557,14 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         // Reset current state information for the new row index
         restoreDescendantState(context);
 
+        unparkNestedIterators(context);
+
         // Iteration ended: clear the per-iteration stateful-descendants cache so the next
         // iteration re-evaluates the tree shape (children can change between iterations).
         // Cleared after restoreDescendantState() so the in-iteration walks still hit the
         // cache; this avoids a redundant re-scan on the iteration-end save+restore.
         if (rowIndex == -1) {
-            iterationResetList = null;
-            iterationStatefulList = null;
+            clearIterationLists();
         }
 
     }
@@ -570,15 +580,19 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
 
         FacesContext facesContext = getFacesContext();
 
+        parkNestedIterators(facesContext);
+
         if (_initialDescendantFullComponentState != null) {
             // Just save the row
+            String rowKey = getContainerClientId(facesContext);
             Map<String, Object> sm = saveDescendantComponentStates(facesContext, null, getChildren().iterator(), UIComponent::saveState, false);
             if (sm != null && !sm.isEmpty()) {
-                _rowDeltaStates.put(getContainerClientId(facesContext), sm);
+                _rowDeltaStates.put(rowKey, sm);
+            } else {
+                _rowDeltaStates.remove(rowKey);
             }
             if (getRowIndex() != -1) {
-                _rowTransientStates.put(getContainerClientId(facesContext),
-                        saveDescendantComponentStates(facesContext, null, getChildren().iterator(), UIComponent::saveTransientState, false));
+                _rowTransientStates.put(rowKey, saveDescendantComponentStates(facesContext, null, getChildren().iterator(), UIComponent::saveTransientState, false));
             }
         }
 
@@ -628,6 +642,34 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
                     restoreTransientDescendantComponentStates(facesContext, getChildren().iterator(), (Map<String, Object>) rowState, false);
                 }
             }
+        }
+
+        unparkNestedIterators(facesContext);
+
+        if (rowIndex == -1) {
+            clearIterationLists();
+        }
+    }
+
+    private void clearIterationLists() {
+        iterationResetList = null;
+        iterationStatefulList = null;
+        iterationNestedList = null;
+    }
+
+    private void parkNestedIterators(FacesContext context) {
+        if (getRowIndex() == -1) {
+            return;
+        }
+        ensureIterationLists();
+        if (isAnyOnRow(iterationNestedList)) {
+            nestedIterators.park(getContainerClientId(context), iterationNestedList);
+        }
+    }
+
+    private void unparkNestedIterators(FacesContext context) {
+        if (getRowIndex() != -1 && nestedIterators.hasParked()) {
+            nestedIterators.unpark(getContainerClientId(context));
         }
     }
 
@@ -813,6 +855,18 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
 
     }
 
+    @Override
+    void clearCachedClientId() {
+        super.clearCachedClientId();
+        baseClientId = null;
+        clientIdBuilder = null;
+    }
+
+    @Override
+    void clearParentChainDependentState() {
+        nestedIterators.clearNested();
+    }
+
     /**
      * <p>
      * Return a client identifier for this component that includes the current value of the <code>rowIndex</code> property,
@@ -842,7 +896,7 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         // - create an empty StringBuilder that will be used to build
         // this instance's ID
         if (baseClientId == null && clientIdBuilder == null) {
-            if (!isNestedWithinIterator(context)) {
+            if (!nestedIterators.isNested(context)) {
                 clientIdBuilder = new StringBuilder(super.getClientId(context));
                 baseClientId = clientIdBuilder.toString();
                 baseClientIdLength = baseClientId.length() + 1;
@@ -855,7 +909,7 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         int rowIndex = getRowIndex();
         if (rowIndex >= 0) {
             String cid;
-            if (!isNestedWithinIterator(context)) {
+            if (!nestedIterators.isNested(context)) {
                 // we're not nested, so the clientIdBuilder is already
                 // primed with clientID +
                 // UINamingContainer.getSeparatorChar(). Append the
@@ -873,7 +927,7 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
             }
             return cid;
         } else {
-            if (!isNestedWithinIterator(context)) {
+            if (!nestedIterators.isNested(context)) {
                 // Not nested and no row available, so just return our baseClientId
                 return baseClientId;
             } else {
@@ -1045,7 +1099,7 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         FacesContext context = event.getFacesContext();
         // Set up the correct context and fire our wrapped event
         WrapperEvent revent = (WrapperEvent) event;
-        if (isNestedWithinIterator(context)) {
+        if (nestedIterators.isNested(context)) {
             setDataModel(null);
         }
         int currentRowIndex = getRowIndex();
@@ -1493,15 +1547,31 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
 
         Object values[] = (Object[]) state;
         super.restoreState(context, values[0]);
-        Object restoredRowStates = UIComponentBase.restoreAttachedState(context, values[1]);
+        Map<String, Object> restoredRowStates = (Map<String, Object>) values[1];
         if (restoredRowStates == null) {
             if (!_rowDeltaStates.isEmpty()) {
                 _rowDeltaStates.clear();
             }
         } else {
-            _rowDeltaStates = (Map<String, Object>) restoredRowStates;
+            _rowDeltaStates = new HashMap<>(restoredRowStates);
         }
-        childState = (Map<String, SavedState[]>) values[2];
+        childState = copyOf((Map<String, Map<Integer, SavedState[]>>) values[2]);
+    }
+
+    /**
+     * A copy of the given per-row child state, down to the map of each table, which {@link #saveDescendantState} and
+     * {@link #discardChildState} change in place. Server side state saving keeps the saved state without serializing it,
+     * so the restored maps must not be the saved ones. The saved row state arrays are only replaced, never changed.
+     */
+    private static Map<String, Map<Integer, SavedState[]>> copyOf(Map<String, Map<Integer, SavedState[]>> childState) {
+        if (childState == null) {
+            return null;
+        }
+        Map<String, Map<Integer, SavedState[]>> copy = new HashMap<>();
+        for (Map.Entry<String, Map<Integer, SavedState[]>> entry : childState.entrySet()) {
+            copy.put(entry.getKey(), new HashMap<>(entry.getValue()));
+        }
+        return copy;
     }
 
     private void resetClientIds(UIComponent component) {
@@ -1518,10 +1588,10 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         resetClientIds(this);
 
         Object superState = super.saveState(context);
-        Object rowDeltaState = UIComponentBase.saveAttachedState(context, _rowDeltaStates);
         if (initialStateMarked() && superState == null && _rowDeltaStates.isEmpty() && childState == null) {
             return null;
         }
+        Object rowDeltaState = _rowDeltaStates.isEmpty() ? null : new HashMap<>(_rowDeltaStates);
         return new Object[] { superState, rowDeltaState, childState };
     }
 
@@ -1672,16 +1742,14 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
     // (ie. processDecodes()) or during a tree visit (ie. visitTree()).
     private void preDecode(FacesContext context) {
         setDataModel(null); // Re-evaluate even with server-side state saving
-        if (!keepSaved(context)) {
-            childState = null;
-        }
+        discardChildStateUnlessErrors(context);
     }
 
     // Perform pre-validation initialization work. Note that this
     // initialization may be performed either during a normal validation
     // (ie. processValidators()) or during a tree visit (ie. visitTree()).
     private void preValidate(FacesContext context) {
-        if (isNestedWithinIterator(context)) {
+        if (nestedIterators.isNested(context)) {
             setDataModel(null);
         }
     }
@@ -1690,7 +1758,7 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
     // initialization may be performed either during normal update
     // (ie. processUpdates()) or during a tree visit (ie. visitTree()).
     private void preUpdate(FacesContext context) {
-        if (isNestedWithinIterator(context)) {
+        if (nestedIterators.isNested(context)) {
             setDataModel(null);
         }
     }
@@ -1700,9 +1768,7 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
     // (ie. encodeBegin()) or during a tree visit (ie. visitTree()).
     private void preEncode(FacesContext context) {
         setDataModel(null); // re-evaluate even with server-side state saving
-        if (!keepSaved(context)) {
-            childState = null;
-        }
+        discardChildStateUnlessErrors(context);
     }
 
     /**
@@ -1948,37 +2014,39 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
 
     /**
      * <p>
-     * Return <code>true</code> if we need to keep the saved per-child state information. This will be the case if any of
-     * the following are true:
+     * Discard the saved per-row state of the stateful descendants, unless there are messages queued with severity ERROR
+     * or FATAL. Only the state under the current clientId is discarded: when nested, this runs once per enclosing row, and
+     * the state of the other enclosing rows must survive until their own turn.
      * </p>
-     *
-     * <ul>
-     *
-     * <li>there are messages queued with severity ERROR or FATAL.</li>
-     *
-     * <li>this <code>UIData</code> instance is nested inside of another <code>UIData</code> instance</li>
-     *
-     * </ul>
      *
      * @param context {@link FacesContext} for the current request
      */
-    private boolean keepSaved(FacesContext context) {
-
-        return contextHasErrorMessages(context) || isNestedWithinIterator(context);
-
+    private void discardChildStateUnlessErrors(FacesContext context) {
+        if (childState != null && !contextHasErrorMessages(context)) {
+            discardChildState(getChildStateKey(context));
+        }
     }
 
-    private Boolean isNestedWithinIterator(FacesContext context) {
-        if (isNested == null) {
-            isNested = isNestedInIterator(context, this);
+    /**
+     * The key of this table's per-row child state: its own clientId without row index, which carries the row indices of
+     * any enclosing iterating components. It is the inherited, cached clientId, which an enclosing iterating component
+     * resets on each row change.
+     */
+    private String getChildStateKey(FacesContext context) {
+        return super.getClientId(context);
+    }
+
+    private void discardChildState(String clientId) {
+        childState.remove(clientId);
+        if (childState.isEmpty()) {
+            childState = null;
         }
-        return isNested;
     }
 
     private boolean contextHasErrorMessages(FacesContext context) {
 
         FacesMessage.Severity sev = context.getMaximumSeverity();
-        return sev != null && FacesMessage.SEVERITY_ERROR.compareTo(sev) >= 0;
+        return sev != null && FacesMessage.SEVERITY_ERROR.compareTo(sev) <= 0;
 
     }
 
@@ -2001,9 +2069,10 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         if (count == 0) {
             return;
         }
-        // Positional restore: index this row's saved-state array rather than rebuilding/hashing a clientId per
-        // child. A null array (row never saved) or short array (tree shape changed) falls back to a reset per slot.
-        SavedState[] rowState = childState == null ? null : childState.get(getRowStateKey(context));
+        // Positional restore. A null array (row never saved) or short array (tree shape changed) falls back to a reset
+        // per slot.
+        Map<Integer, SavedState[]> rowStates = childState == null ? null : childState.get(getChildStateKey(context));
+        SavedState[] rowState = rowStates == null ? null : rowStates.get(getRowIndex());
         for (int i = 0; i < count; i++) {
             SavedState state = rowState != null && i < rowState.length ? rowState[i] : null;
             restoreComponentState(iterationStatefulList.get(i), state);
@@ -2050,7 +2119,6 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         }
         // Capture per position; only slots with delta state hold a SavedState. Persist the row array only when some
         // slot carries delta, else drop the row entry — keeping the saved state minimal.
-        String row = getRowStateKey(context);
         SavedState[] rowState = new SavedState[count];
         boolean anyDelta = false;
         for (int i = 0; i < count; i++) {
@@ -2060,31 +2128,26 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
                 anyDelta = true;
             }
         }
+        if (!anyDelta && childState == null) {
+            return;
+        }
+        String clientId = getChildStateKey(context);
+        Map<Integer, SavedState[]> rowStates = childState == null ? null : childState.get(clientId);
         if (anyDelta) {
-            getChildState().put(row, rowState);
-        } else if (childState != null) {
-            childState.remove(row);
+            if (rowStates == null) {
+                if (childState == null) {
+                    childState = new HashMap<>();
+                }
+                rowStates = new HashMap<>();
+                childState.put(clientId, rowStates);
+            }
+            rowStates.put(getRowIndex(), rowState);
+        } else if (rowStates != null) {
+            rowStates.remove(getRowIndex());
+            if (rowStates.isEmpty()) {
+                discardChildState(clientId);
+            }
         }
-    }
-
-    private Map<String, SavedState[]> getChildState() {
-        if (childState == null) {
-            childState = new HashMap<>();
-        }
-        return childState;
-    }
-
-    /**
-     * The key this table's per-row child state is stored under: its own clientId, which carries the row indices of
-     * any enclosing iterating components, plus its current row index. Nesting therefore yields distinct keys where
-     * the bare row index would collide.
-     */
-    private String getRowStateKey(FacesContext context) {
-        // Deliberately super.getClientId(): this table's own getClientId() appends the row index and,
-        // when nested, rebuilds the whole id on every call. The inherited one is cached in the
-        // clientId field and invalidated by the iterationResetList walk whenever an enclosing row
-        // changes, so it yields the enclosing rows' indices without rebuilding them per row.
-        return super.getClientId(context) + NamingContainer.SEPARATOR_CHAR + getRowIndex();
     }
 
     private SavedState captureComponentState(UIComponent component) {
@@ -2106,7 +2169,8 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
      * walks become flat-list iterations instead of recursive tree traversals re-done every row.
      * {@code iterationResetList} is every descendant under the table's {@link UIColumn} children
      * (each needs its cached clientId reset per row); {@code iterationStatefulList} is the
-     * {@link EditableValueHolder}/{@link UIForm} subset carrying per-row state. Cleared on
+     * {@link EditableValueHolder}/{@link UIForm} subset carrying per-row state;
+     * {@code iterationNestedList} is the outermost iterating descendants. Cleared on
      * {@code setRowIndex(-1)} so the next iteration re-evaluates the tree shape.
      */
     private void ensureIterationLists() {
@@ -2115,40 +2179,65 @@ public class UIData extends UIComponentBase implements NamingContainer, UniqueId
         }
         List<UIComponent> reset = new ArrayList<>();
         List<UIComponent> stateful = new ArrayList<>();
+        List<UIComponent> nested = new ArrayList<>();
         if (getChildCount() > 0) {
             for (UIComponent kid : getChildren()) {
                 if (kid instanceof UIColumn) {
-                    collectIterationState(kid, reset, stateful);
+                    collectIterationState(kid, reset, stateful, nested);
                 }
             }
         }
         iterationResetList = reset;
         iterationStatefulList = stateful;
+        iterationNestedList = nested;
     }
 
-    private void collectIterationState(UIComponent component, List<UIComponent> reset, List<UIComponent> stateful) {
+    /**
+     * Collects the given component and its descendants into the given per-iteration lists.
+     *
+     * @param nested collects the outermost nested iterating components; {@code null} below one of them, because the
+     * iterating components nested deeper are parked by that one, and in the facets of a {@link UIColumn}, because those
+     * are not processed per row.
+     */
+    private void collectIterationState(UIComponent component, List<UIComponent> reset, List<UIComponent> stateful, List<UIComponent> nested) {
         reset.add(component);
         if (component instanceof EditableValueHolder || component instanceof UIForm) {
             stateful.add(component);
         }
+        List<UIComponent> nestedBelow = nested;
+        if (nested != null && isIterator(component)) {
+            nested.add(component);
+            nestedBelow = null;
+        }
         if (component.getChildCount() > 0) {
             for (UIComponent kid : component.getChildren()) {
-                collectIterationState(kid, reset, stateful);
+                collectIterationState(kid, reset, stateful, nestedBelow);
             }
         }
         if (component.getFacetCount() > 0) {
+            List<UIComponent> nestedInFacets = component instanceof UIColumn ? null : nestedBelow;
             for (UIComponent facet : component.getFacets().values()) {
-                collectIterationState(facet, reset, stateful);
+                collectIterationState(facet, reset, stateful, nestedInFacets);
             }
         }
     }
 
 }
 
-@SuppressWarnings({ "SerializableHasSerializationMethods", "NonSerializableFieldInSerializableClass" })
+/**
+ * The per-row state of a stateful descendant of {@link UIData}. It serializes only the fields which are not at their
+ * default.
+ */
 class SavedState implements Serializable {
 
-    private static final long serialVersionUID = 2920252657338389849L;
+    private static final long serialVersionUID = 2L;
+    private static final ObjectStreamField[] serialPersistentFields = {};
+    private static final int SUBMITTED_VALUE = 1;
+    private static final int VALUE = 2;
+    private static final int LOCAL_VALUE_SET = 4;
+    private static final int INVALID = 8;
+    private static final int SUBMITTED = 16;
+
     private Object submittedValue;
     private boolean submitted;
 
@@ -2200,6 +2289,29 @@ class SavedState implements Serializable {
 
     public boolean hasDeltaState() {
         return submittedValue != null || value != null || localValueSet || !valid || submitted;
+    }
+
+    private void writeObject(ObjectOutputStream out) throws IOException {
+        out.defaultWriteObject();
+        int fields = (submittedValue != null ? SUBMITTED_VALUE : 0) | (value != null ? VALUE : 0) | (localValueSet ? LOCAL_VALUE_SET : 0)
+                | (valid ? 0 : INVALID) | (submitted ? SUBMITTED : 0);
+        out.writeByte(fields);
+        if (submittedValue != null) {
+            out.writeObject(submittedValue);
+        }
+        if (value != null) {
+            out.writeObject(value);
+        }
+    }
+
+    private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+        in.defaultReadObject();
+        int fields = in.readByte();
+        submittedValue = (fields & SUBMITTED_VALUE) != 0 ? in.readObject() : null;
+        value = (fields & VALUE) != 0 ? in.readObject() : null;
+        localValueSet = (fields & LOCAL_VALUE_SET) != 0;
+        valid = (fields & INVALID) == 0;
+        submitted = (fields & SUBMITTED) != 0;
     }
 
     @Override

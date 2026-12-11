@@ -41,12 +41,9 @@ import static java.util.logging.Level.WARNING;
 
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
-import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -366,23 +363,6 @@ public class MultiViewHandler extends ViewHandler {
      */
     @Override
     public String getRedirectURL(FacesContext context, String viewId, Map<String, List<String>> parameters, boolean includeViewParams) {
-        final Charset responseEncoding = Util.getResponseEncodingCharset(context);
-
-        if (parameters != null) {
-            Map<String, List<String>> decodedParameters = new HashMap<>(parameters.size(), 1.0f);
-            for (Map.Entry<String, List<String>> entry : parameters.entrySet()) {
-                String string = entry.getKey();
-                List<String> values = entry.getValue();
-                List<String> decodedValues = new ArrayList<>(values.size());
-                for (String value : values) {
-                    value = URLDecoder.decode(value, responseEncoding);
-                    decodedValues.add(value);
-                }
-                decodedParameters.put(string, decodedValues);
-            }
-            parameters = decodedParameters;
-        }
-
         Map<String, List<String>> params;
         if (includeViewParams) {
             params = getFullParameterList(context, viewId, parameters);

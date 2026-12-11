@@ -31,7 +31,7 @@ import jakarta.faces.context.FacesContext;
  *
  * <p>
  * A postback rebuilds its view from the markup, so a build time condition evaluating to another value than it did
- * while the response was rendered produces another view than the one that was submitted: the state saved for a
+ * while the response was rendered produces a view other than the one that was submitted: the state saved for a
  * component the rebuild does not produce is restored into nothing, and a value submitted for it is decoded by nothing.
  * Replaying the decision instead of evaluating it lets the restore reproduce the rendered view, and the re-apply of
  * the facelet which precedes rendering evaluates it again, so the response still follows the current state of the
@@ -39,16 +39,26 @@ import jakarta.faces.context.FacesContext;
  *
  * <p>
  * A decision is keyed by the id its tag generates for the build, which is unique per tag and stable across the builds
- * of one view, and holds a value of a type the JDK declares, so that a runtime which does not know this state entry
- * can still deserialize the state that carries it. What a handler cannot express in one - the keys of an iteration
- * over a map, which name the entries its rows were rendered for - is carried in a JDK typed array of the application's
- * own values, which must be {@link java.io.Serializable} like everything else the state holds. What is replayed and
- * what is saved are two maps: the builds of this request record into the second, so that a decision an earlier
- * response took and this one does not is gone from the state rather than replayed by the next restore. They record
- * into it together rather than one build at a time, since the re-apply which precedes rendering is skipped for a view
- * whose decisions still hold and would otherwise leave nothing to save, which is also why a postback which navigates
- * saves what the view it restored decided beside what the view it renders did: telling the two apart costs the build
- * it was restored by.
+ * of one view as long as no facelet the build applies before it is edited: that id follows everything the build applied
+ * before. So the fingerprint of the source of every facelet the builds apply is saved beside the decisions, and the
+ * build which restores the view stops replaying at the first facelet it applies with another fingerprint, after which
+ * every tag decides again. The fingerprints are kept per facelet rather than combined into one per view, because the
+ * build which restores the view only learns which facelets it applies while applying them. One value could therefore
+ * only be checked after that build, when its {@code PostAddToView} listeners and component events have already fired,
+ * and may already have changed the state of a backing bean, so that throwing that build away and building again is not
+ * an option.
+ * Which facelets the builds apply does not matter, only their sources do. Only the sources of
+ * the facelets are fingerprinted, so a change of a tag library or of the code of a tag handler between the render and
+ * the postback is not noticed. A decision holds a value of a type the JDK declares, so that a runtime which does not
+ * know this state entry can still deserialize the state that carries it. What a handler cannot express in one - the
+ * keys of an iteration over a map, which name the entries its rows were rendered for - is carried in a JDK typed array
+ * of the application's own values, which must be {@link java.io.Serializable} like everything else the state holds.
+ * What is replayed and what is saved are two maps: the builds of this request record into the second, so that a
+ * decision an earlier response took and this one does not is gone from the state rather than replayed by the next
+ * restore. They record into it together rather than one build at a time, since the re-apply which precedes rendering is
+ * skipped for a view whose decisions still hold and would otherwise leave nothing to save, which is also why a postback
+ * which navigates saves what the view it restored decided beside what the view it renders did: telling the two apart
+ * costs the build it was restored by.
  *
  * <p>
  * Nothing of this happens unless {@code com.sun.faces.restoreBuildTimeDecisions} is enabled.
@@ -60,6 +70,12 @@ public final class SavedBuildTimeDecisions {
     private static final String KEY = RIConstants.FACES_PREFIX + "savedBuildTimeDecisions";
 
     /**
+     * Turns the hash of the path of a facelet into the key of its fingerprint. The id of a tag is hexadecimal, so no
+     * decision key ends in it.
+     */
+    private static final String SOURCE_FINGERPRINT_KEY_SUFFIX = "_id";
+
+    /**
      * What is held under {@link #KEY} for a request which saves no decisions at all, so that the parameter is read
      * once per request rather than once per condition.
      */
@@ -67,15 +83,17 @@ public final class SavedBuildTimeDecisions {
 
     private final Map<String, Object> restored = new HashMap<>();
     private final Map<String, Object> recorded = new HashMap<>();
+    private final Map<String, Object> recordedFingerprints = new HashMap<>();
     private boolean replaying;
     private boolean suspended;
+    private int pauses;
 
     private SavedBuildTimeDecisions() {
     }
 
     /**
      * Whether the decisions of the build which rendered a view are saved with its state and replayed by the build
-     * which restores it.
+     * which restores it. This is never the case while a view other than the view root is being built.
      *
      * @param context the {@link FacesContext} for the current request
      * @return whether build time decisions are saved and replayed
@@ -149,6 +167,36 @@ public final class SavedBuildTimeDecisions {
     }
 
     /**
+     * Lets the tags a handler applies next decide for themselves, to be undone with
+     * {@link #resumeReplaying(FacesContext)}. Their decisions are still recorded. A handler pauses the replay where the
+     * build which rendered the view stopped applying at a point no decision names, as an exception which a
+     * {@code c:catch} caught does: deciding again reproduces that point, which replaying the decisions after it would
+     * skip. Pauses nest.
+     *
+     * @param context the {@link FacesContext} for the current request
+     */
+    public static void pauseReplaying(FacesContext context) {
+        SavedBuildTimeDecisions instance = of(context);
+
+        if (instance != null) {
+            instance.pauses++;
+        }
+    }
+
+    /**
+     * Undoes one {@link #pauseReplaying(FacesContext)}.
+     *
+     * @param context the {@link FacesContext} for the current request
+     */
+    public static void resumeReplaying(FacesContext context) {
+        SavedBuildTimeDecisions instance = of(context);
+
+        if (instance != null) {
+            instance.pauses--;
+        }
+    }
+
+    /**
      * Puts the decisions the builds of this request recorded into the state being saved, so that the build which
      * restores this view can replay them.
      *
@@ -159,13 +207,54 @@ public final class SavedBuildTimeDecisions {
         SavedBuildTimeDecisions instance = of(context);
 
         if (instance != null && !instance.recorded.isEmpty()) {
-            state.put(RIConstants.BUILD_TIME_DECISIONS, new HashMap<>(instance.recorded));
+            Map<String, Object> decisions = new HashMap<>(instance.recorded);
+            decisions.putAll(instance.recordedFingerprints);
+            state.put(RIConstants.BUILD_TIME_DECISIONS, decisions);
         }
     }
 
     /**
+     * The key under which the fingerprint of the facelet with the given path is saved beside the decisions.
+     *
+     * @param path the path of the facelet
+     * @return the key under which the fingerprint of the facelet with the given path is saved
+     */
+    public static String sourceFingerprintKey(String path) {
+        return path.hashCode() + SOURCE_FINGERPRINT_KEY_SUFFIX;
+    }
+
+    /**
+     * Records the fingerprint of a facelet this build applies, to be saved with the decisions. The build which restores
+     * the view stops replaying at a facelet which had another fingerprint, or which was not applied at all, when the
+     * view was rendered: every id a tag generates from there on can name the decision of another tag. A facelet which
+     * the builds of one request apply with two fingerprints, or two facelets whose paths have the same hash, are saved
+     * with a fingerprint which matches none.
+     *
+     * @param context the {@link FacesContext} for the current request
+     * @param sourceFingerprintKey the key of the fingerprint of the facelet, as returned by
+     * {@link #sourceFingerprintKey(String)}
+     * @param sourceFingerprint the fingerprint of the facelet, not {@code null}
+     */
+    public static void applyFacelet(FacesContext context, String sourceFingerprintKey, Integer sourceFingerprint) {
+        SavedBuildTimeDecisions instance = active(context);
+
+        if (instance != null) {
+            instance.recordedFingerprints.merge(sourceFingerprintKey, sourceFingerprint,
+                    SavedBuildTimeDecisions::sameOrNone);
+            if (instance.replaying && !sourceFingerprint.equals(instance.restored.get(sourceFingerprintKey))) {
+                instance.replaying = false;
+            }
+        }
+    }
+
+    private static Object sameOrNone(Object recorded, Object fingerprint) {
+        return recorded.equals(fingerprint) ? recorded : Boolean.FALSE;
+    }
+
+    /**
      * The value the build which rendered the view decided on for the given key, or {@code null} when this build is not
-     * the one which restores the view, when that build decided nothing under this key, or when the feature is off.
+     * the one which restores the view, when that build decided nothing under this key, when this build applied a
+     * facelet which was edited since, while a handler paused the replay, or when the feature is off.
      *
      * @param context the {@link FacesContext} for the current request
      * @param key the key of the decision, as generated by {@link TagHandlerImpl#buildTimeDecisionKey}
@@ -174,7 +263,7 @@ public final class SavedBuildTimeDecisions {
     public static Object replay(FacesContext context, String key) {
         SavedBuildTimeDecisions instance = active(context);
 
-        return instance != null && instance.replaying ? instance.restored.get(key) : null;
+        return instance != null && instance.replaying && instance.pauses == 0 ? instance.restored.get(key) : null;
     }
 
     /**
@@ -195,11 +284,11 @@ public final class SavedBuildTimeDecisions {
 
     /**
      * @return the instance for the current request, or {@code null} when the feature is off or the build in progress
-     * decides nothing.
+     * decides nothing, which is also the case for a build of a view other than the view root.
      */
     private static SavedBuildTimeDecisions active(FacesContext context) {
         SavedBuildTimeDecisions instance = of(context);
-        return instance == null || instance.suspended ? null : instance;
+        return instance == null || instance.suspended || BuildTimeDecisions.isBuildingOtherView(context) ? null : instance;
     }
 
     /**

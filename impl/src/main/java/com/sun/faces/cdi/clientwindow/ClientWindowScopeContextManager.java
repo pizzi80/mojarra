@@ -20,18 +20,25 @@ package com.sun.faces.cdi.clientwindow;
 import static com.sun.faces.config.WebConfiguration.BooleanWebContextInitParameter.EnableDistributable;
 import static com.sun.faces.config.WebConfiguration.WebContextInitParameter.NumberOfClientWindows;
 import static com.sun.faces.context.SessionMap.getMutex;
+import static com.sun.faces.util.Util.getCdiBeanManager;
 import static java.util.logging.Level.FINEST;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import com.sun.faces.config.WebConfiguration;
-import com.sun.faces.util.ConcurrentLruMap;
 import com.sun.faces.util.FacesLogger;
+import com.sun.faces.util.LRUMap;
 
 import jakarta.enterprise.context.spi.Contextual;
 import jakarta.enterprise.context.spi.CreationalContext;
+import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.enterprise.inject.spi.PassivationCapable;
 import jakarta.faces.context.ExternalContext;
 import jakarta.faces.context.FacesContext;
@@ -47,10 +54,28 @@ public class ClientWindowScopeContextManager {
 
     private static final String CLIENT_WINDOW_CONTEXTS = "com.sun.faces.cdi.clientwindow.clientWindowContexts";
 
+    private final BeanManager beanManager;
     private final boolean distributable;
+    private final int numberOfClientWindows;
 
     public ClientWindowScopeContextManager() {
-        distributable = WebConfiguration.getInstance().isOptionEnabled(EnableDistributable);
+        FacesContext facesContext = FacesContext.getCurrentInstance();
+        beanManager = getCdiBeanManager(facesContext);
+        WebConfiguration webConfiguration = WebConfiguration.getInstance(facesContext.getExternalContext());
+        distributable = webConfiguration.isOptionEnabled(EnableDistributable);
+        numberOfClientWindows = parseNumberOfClientWindows(webConfiguration);
+    }
+
+    private static int parseNumberOfClientWindows(WebConfiguration webConfiguration) {
+        try {
+            return Integer.parseInt(webConfiguration.getOptionValue(NumberOfClientWindows));
+        } catch (NumberFormatException nfe) {
+            if (LOGGER.isLoggable(Level.WARNING)) {
+                LOGGER.log(Level.WARNING, "Unable to set number of client windows.  Defaulting to {0}", NumberOfClientWindows.getDefaultValue());
+            }
+
+            return Integer.parseInt(NumberOfClientWindows.getDefaultValue());
+        }
     }
 
     /**
@@ -74,7 +99,7 @@ public class ClientWindowScopeContextManager {
         if (contextualInstance != null) {
             String passivationCapableId = ((PassivationCapable) contextual).getId();
 
-            getContextMap(facesContext).put(passivationCapableId, new ClientWindowScopeContextObject<>(passivationCapableId, contextualInstance));
+            getContextMap(facesContext).put(passivationCapableId, new ClientWindowScopeContextObject(passivationCapableId, contextualInstance, creational));
         }
 
         return contextualInstance;
@@ -88,9 +113,10 @@ public class ClientWindowScopeContextManager {
      * @param contextual the contextual.
      * @return the value or null if not found.
      */
+    @SuppressWarnings("unchecked")
     public <T> T getBean(FacesContext facesContext, Contextual<T> contextual) {
-
-        Map<String, ClientWindowScopeContextObject<T>> contextMap = getContextMap(facesContext);
+        T result = null;
+        Map<String, ClientWindowScopeContextObject> contextMap = getContextMap(facesContext);
 
         if (contextMap != null) {
             if (!(contextual instanceof PassivationCapable)) {
@@ -104,7 +130,7 @@ public class ClientWindowScopeContextManager {
             }
         }
 
-        return null;
+        return result;
     }
 
     /**
@@ -113,7 +139,7 @@ public class ClientWindowScopeContextManager {
      * @param facesContext the Faces context.
      * @return the context map.
      */
-    private <T> Map<String, ClientWindowScopeContextObject<T>> getContextMap(FacesContext facesContext) {
+    private Map<String, ClientWindowScopeContextObject> getContextMap(FacesContext facesContext) {
         return getContextMap(facesContext, true);
     }
 
@@ -124,40 +150,90 @@ public class ClientWindowScopeContextManager {
      * @param create flag to indicate if we are creating the context map.
      * @return the context map.
      */
-    private <T> Map<String, ClientWindowScopeContextObject<T>> getContextMap(FacesContext facesContext, boolean create) {
-        final ExternalContext externalContext = facesContext.getExternalContext();
-        final Object session = externalContext.getSession(create);
+    @SuppressWarnings("unchecked")
+    private Map<String, ClientWindowScopeContextObject> getContextMap(FacesContext facesContext, boolean create) {
+        Map<String, ClientWindowScopeContextObject> result = null;
 
-        if (session != null) {
-            final Map<String, Object> sessionMap = externalContext.getSessionMap();
-            final Map<Object, Map<String, ClientWindowScopeContextObject<T>>> clientWindowScopeContexts = getClientWindowScopeContexts(externalContext, sessionMap, session, create);
-            final String clientWindowId = getCurrentClientWindowId(externalContext);
+        ExternalContext externalContext = facesContext.getExternalContext();
+        if (externalContext != null) {
+            Map<String, Object> sessionMap = externalContext.getSessionMap();
+            Object session = externalContext.getSession(create);
 
-            if (clientWindowScopeContexts != null && clientWindowId != null) {
-                Map<String, ClientWindowScopeContextObject<T>> result = clientWindowScopeContexts.get(clientWindowId);
+            if (session != null) {
+                Map<Object, Map<String, ClientWindowScopeContextObject>> clientWindowScopeContexts = (Map<Object, Map<String, ClientWindowScopeContextObject>>)
+                    sessionMap.get(CLIENT_WINDOW_CONTEXTS);
+                String clientWindowId = getCurrentClientWindowId(facesContext);
 
-                if (result == null && create) {
-                    Map<String, ClientWindowScopeContextObject<T>> newWindowMap = new ConcurrentHashMap<>();   // size?
-
-                    // atomic insert
-                    result = clientWindowScopeContexts.putIfAbsent(clientWindowId, newWindowMap);
-
-                    // if it was null, the current value is our newWindowMap
-                    if (result == null) {
-                        result = newWindowMap;
-
-                        if (distributable) {
-                            // Marca la sessione come "dirty" per la replicazione in cluster
-                            sessionMap.put(CLIENT_WINDOW_CONTEXTS, clientWindowScopeContexts);
-                        }
+                if (clientWindowScopeContexts == null && create) {
+                    synchronized (getMutex(session)) {
+                        sessionMap.put(CLIENT_WINDOW_CONTEXTS, Collections.synchronizedMap(new LRUMap<String, Object>(numberOfClientWindows)));
                     }
                 }
 
-                return result;
+                if (clientWindowScopeContexts != null && clientWindowId != null && create) {
+                    Map<String, ClientWindowScopeContextObject> evictedContextMap = null;
+
+                    synchronized (clientWindowScopeContexts) {
+                        if (!clientWindowScopeContexts.containsKey(clientWindowId)) {
+                            evictedContextMap = evictEldestContextMap(clientWindowScopeContexts);
+                            clientWindowScopeContexts.put(clientWindowId,
+                                    new ConcurrentHashMap<String, ClientWindowScopeContextObject>());
+                            if (distributable) {
+                                // If we are distributable, this will result in a dirtying of the
+                                // session data, forcing replication. If we are not distributable,
+                                // this is a no-op.
+                                sessionMap.put(CLIENT_WINDOW_CONTEXTS, clientWindowScopeContexts);
+                            }
+                        }
+                    }
+
+                    if (evictedContextMap != null) {
+                        destroyBeans(evictedContextMap);
+                    }
+                }
+
+                if (clientWindowScopeContexts != null && clientWindowId != null) {
+                    result = clientWindowScopeContexts.get(clientWindowId);
+                }
             }
         }
 
-        return null;
+        return result;
+    }
+
+    /**
+     * Remove the context map of the least recently used client window when there is no room for another one.
+     * The caller must hold the lock on the given map.
+     *
+     * @param clientWindowScopeContexts the access ordered context maps of all client windows of the session.
+     * @return the removed context map, or null when there is still room.
+     */
+    private Map<String, ClientWindowScopeContextObject> evictEldestContextMap(Map<Object, Map<String, ClientWindowScopeContextObject>> clientWindowScopeContexts) {
+        if (clientWindowScopeContexts.size() < numberOfClientWindows) {
+            return null;
+        }
+
+        Iterator<Map<String, ClientWindowScopeContextObject>> contextMaps = clientWindowScopeContexts.values().iterator();
+        Map<String, ClientWindowScopeContextObject> eldestContextMap = contextMaps.next();
+        contextMaps.remove();
+        return eldestContextMap;
+    }
+
+    /**
+     * Destroy the client window scoped beans of the given context map. A bean which cannot be destroyed is logged and skipped.
+     */
+    @SuppressWarnings("unchecked")
+    private void destroyBeans(Map<String, ClientWindowScopeContextObject> contextMap) {
+        for (ClientWindowScopeContextObject contextObject : contextMap.values()) {
+            try {
+                Contextual contextual = beanManager.getPassivationCapableBean(contextObject.getPassivationCapableId());
+                CreationalContext creationalContext = contextObject.getCreationalContext();
+                // Absent in a session which was serialized by a version which did not store it yet.
+                contextual.destroy(contextObject.getContextualInstance(), creationalContext != null ? creationalContext : beanManager.createCreationalContext(contextual));
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "Cannot destroy the @ClientWindowScoped bean: " + contextObject.getPassivationCapableId(), e);
+            }
+        }
     }
 
     /**
@@ -173,49 +249,23 @@ public class ClientWindowScopeContextManager {
 
         HttpSession session = httpSessionEvent.getSession();
 
-        var clientWindowScopeContexts = (Map<Object, Map<String, ClientWindowScopeContextObject<?>>>) session.getAttribute(CLIENT_WINDOW_CONTEXTS);
-
+        Map<Object, Map<String, ClientWindowScopeContextObject>> clientWindowScopeContexts = (Map<Object, Map<String, ClientWindowScopeContextObject>>)
+                session.getAttribute(CLIENT_WINDOW_CONTEXTS);
         if (clientWindowScopeContexts != null) {
-            clientWindowScopeContexts.clear();
+            List<Map<String, ClientWindowScopeContextObject>> contextMaps;
+
+            synchronized (clientWindowScopeContexts) {
+                contextMaps = new ArrayList<>(clientWindowScopeContexts.values());
+                clientWindowScopeContexts.clear();
+            }
+
+            contextMaps.forEach(this::destroyBeans);
             session.removeAttribute(CLIENT_WINDOW_CONTEXTS);
         }
     }
 
-    // Utils ------------------------------------------------------------------------------------------------------
-
-    @SuppressWarnings("unchecked")
-    private static <T> Map<Object, Map<String, ClientWindowScopeContextObject<T>>> getClientWindowScopeContexts(
-            ExternalContext externalContext, Map<String, Object> sessionMap, Object session, boolean create) {
-
-        var clientWindowScopeContext = (Map<Object, Map<String, ClientWindowScopeContextObject<T>>>) sessionMap.get(CLIENT_WINDOW_CONTEXTS);
-
-        if (clientWindowScopeContext == null && create) {
-
-            final int numberOfClientWindows = getNumberOfClientWindows(externalContext);
-
-            synchronized (getMutex(session)) {
-                // double-check-locking!
-                clientWindowScopeContext = (Map<Object, Map<String, ClientWindowScopeContextObject<T>>>) sessionMap.get(CLIENT_WINDOW_CONTEXTS);
-                // create and store if needed
-                if ( clientWindowScopeContext == null ) {
-                    clientWindowScopeContext = new ConcurrentLruMap<>(numberOfClientWindows);
-                    sessionMap.put(CLIENT_WINDOW_CONTEXTS, clientWindowScopeContext);
-                }
-            }
-        }
-
-        return clientWindowScopeContext;
+    protected String getCurrentClientWindowId(FacesContext facesContext)
+    {
+        return facesContext.getExternalContext().getClientWindow().getId();
     }
-
-    /**
-     * Get the number of maximum client windows to be stored in session.
-     */
-    private static int getNumberOfClientWindows(ExternalContext externalContext) {
-        return WebConfiguration.getOptionIntValueOrDefault(WebConfiguration.getInstance(externalContext), NumberOfClientWindows);
-    }
-
-    private static String getCurrentClientWindowId(ExternalContext externalContext) {
-        return externalContext.getClientWindow().getId();
-    }
-
 }

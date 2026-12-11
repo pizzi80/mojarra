@@ -43,6 +43,26 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
     };
 
     /**
+     * Get a property of the given form, also when a field of the form is named like the property.
+     * @ignore
+     */
+    const getFormProperty = (form, name) => {
+        for (let prototype = HTMLFormElement.prototype; prototype; prototype = Object.getPrototypeOf(prototype)) {
+            const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+            if (descriptor) {
+                return descriptor.get ? descriptor.get.call(form) : descriptor.value;
+            }
+        }
+        return form[name];
+    };
+
+    /**
+     * Escape the characters which have a special meaning in a regular expression.
+     * @ignore
+     */
+    const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    /**
      * Get the nonce from faces.js script for CSP support.
      * Captured at load time via document.currentScript for robustness, with DOM query fallback.
      * @ignore
@@ -208,7 +228,10 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             const isFormElement = (element) => element instanceof HTMLFormElement;
 
             // return true if the passed form needs the view state hidden field
-            const isValidForm = (form) => form.id && form.method === "post" && form.id.startsWith(context.namingContainerPrefix);
+            const isValidForm = (form) => {
+                const id = getFormProperty(form, "id");
+                return id && id.startsWith(context.namingContainerPrefix) && getFormProperty(form, "method") === "post";
+            };
 
             // if the passed DOM element is a form and is valid,
             // then add to the forms to update,
@@ -904,7 +927,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             // In a namespaced view the field name is <namingContainerPrefix>jakarta.faces.ViewState<sep><counter>,
             // which the exact-name lookup above misses when the prefix is not yet known. Fall back to the first
             // form input whose name contains the state field name so the prefix can be derived from it.
-            for (const element of form.elements) {
+            for (const element of getFormProperty(form, "elements")) {
                 if (element.name && element.name.indexOf(hiddenStateFieldName) >= 0) {
                     return element;
                 }
@@ -924,8 +947,8 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         const doUpdate = function doUpdate(updateElement, context) {
 
             const id = updateElement.getAttribute('id');
-            const viewStateRegex = new RegExp(context.namingContainerPrefix + VIEW_STATE_PARAM + faces.separatorchar + ".+$");
-            const windowIdRegex = new RegExp(context.namingContainerPrefix + CLIENT_WINDOW_PARAM + faces.separatorchar + ".+$");
+            const viewStateRegex = new RegExp(escapeRegExp(context.namingContainerPrefix + VIEW_STATE_PARAM + faces.separatorchar) + ".+$");
+            const windowIdRegex = new RegExp(escapeRegExp(context.namingContainerPrefix + CLIENT_WINDOW_PARAM + faces.separatorchar) + ".+$");
 
             if (id.match(viewStateRegex)) {
                 updateHiddenStateFields(updateElement, context, VIEW_STATE_PARAM);
@@ -1149,13 +1172,13 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 //boolean attribute handling code for all browsers
                 if (name === 'disabled') {
                     target.disabled = value === 'disabled' || value === 'true';
-                    return;
+                    continue;
                 } else if (name === 'checked') {
                     target.checked = value === 'checked' || value === 'on' || value === 'true';
-                    return;
+                    continue;
                 } else if (name === 'readonly') {
                     target.readOnly = value === 'readonly' || value === 'true';
-                    return;
+                    continue;
                 }
 
                 if (name === 'value') {
@@ -1385,7 +1408,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 }
 
                 // is a multipart form data ?
-                const isMultiPart = (req.method === "POST" && context.form.enctype === 'multipart/form-data');
+                const isMultiPart = (req.method === "POST" && getFormProperty(context.form, "enctype") === 'multipart/form-data');
 
                 // If multipart prepare the FormData
                 const formData = isMultiPart ? new FormData(context.form) : undefined;
@@ -1430,7 +1453,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 
                     // GET or POST
                     // req.xmlReq.setRequestHeader('Content-type', 'application/x-www-form-urlencoded;charset=UTF-8');
-                    else req.xmlReq.setRequestHeader( 'Content-type' , context.form.enctype+';charset=UTF-8' );
+                    else req.xmlReq.setRequestHeader( 'Content-type' , getFormProperty(context.form, "enctype")+';charset=UTF-8' );
                 }
 
                 // note that async == false is not a supported feature.  We may change it in ways
@@ -1972,7 +1995,6 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 if (isNull(source)) {
                     throw new Error("faces.ajax.request: source not set");
                 }
-
                 if(delayHandler) {
                     clearTimeout(delayHandler);
                     delayHandler = null;
@@ -2032,7 +2054,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 }
 
                 context.form = form;
-                context.formId = form.id;
+                context.formId = getFormProperty(form, "id");
 
                 // Set up additional arguments to be used in the request..
                 // Make sure "jakarta.faces.source" is set up.
@@ -2073,7 +2095,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                         const isAll = contains(options.execute,"@all");
                         if ( !isAll ) {
                             options.execute = options.execute.replace("@this", element.id);
-                            options.execute = options.execute.replace("@form", form.id);
+                            options.execute = options.execute.replace("@form", context.formId);
                             const temp = options.execute.split(SPACE);
                             if ( ! temp.includes(element.name) ) {
                                 options.execute = element.name + SPACE + options.execute;
@@ -2100,7 +2122,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                         const isAll = contains(options.render,"@all");
                         if ( !isAll ) {
                             options.render = options.render.replace("@this", element.id);
-                            options.render = options.render.replace("@form", form.id);
+                            options.render = options.render.replace("@form", context.formId);
                             if (namingContainerPrefix) {
                                 options.render = namespaceParametersIfNecessary(options.render, element.name, namingContainerPrefix);
                             }
@@ -2124,7 +2146,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 context.includesInputFile = false;
 
                 // if @all -> execute only this form
-                const ids = contains(options.execute, "@all") ? [ form.id ] : options.execute.split(SPACE);
+                const ids = contains(options.execute, "@all") ? [ context.formId ] : options.execute.split(SPACE);
 
                 if (ids) {
                     for ( const id of ids ) {
@@ -2174,7 +2196,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 // Determine the posting url
                 const encodedUrlField = getEncodedUrlElement(form);
                 if ( isNull(encodedUrlField) ) {
-                    args["url"] = form.action;
+                    args["url"] = getFormProperty(form, "action");
                 } else {
                     args["url"] = encodedUrlField.value;
                 }
@@ -2590,8 +2612,9 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 
         // if the partialExecuteIds does not include the form.id,
         // then add it because it's required by the spec to be always included!
-        if ( partialExecuteIds && !partialExecuteIds.includes(form.id) ) {
-            params.append(form.id, form.id);
+        const formId = getFormProperty(form, "id");
+        if ( partialExecuteIds && !partialExecuteIds.includes(formId) ) {
+            params.append(formId, formId);
         }
 
         // add name=value to params.
@@ -2607,7 +2630,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             if (add) params.append(name, value);
         };
 
-        const els = form.elements;
+        const els = getFormProperty(form, "elements");
         for (const el of els) {
             if (el.name === EMPTY) {
                 continue;
@@ -2681,7 +2704,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             params.append(name, value);
         };
 
-        const els = form.elements;
+        const els = getFormProperty(form, "elements");
         for (const el of els) {
             if (el.name === EMPTY) {
                 continue;
@@ -2792,7 +2815,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
          * @ignore
          */
         const fetchWindowIdFromURL = function fetchWindowIdFromURL() {
-            return new URLSearchParams(location.search).get("windowId");
+            return new URLSearchParams(location.search).get("jfwid");
         };
 
         //byId ($)
@@ -3142,47 +3165,49 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 window.mojarra = window.mojarra || {};
 
 
-/**
- * This function deletes any hidden parameters added
- * to the form by checking for a variable called 'adp'
- * defined on the form.  If present, this variable will
- * contain all the params added by 'apf'.
- *
- * @param f - the target form
- */
-mojarra.dpf = function dpf(f) {
-    const adp = f.adp;
-    if (adp !== null) {
-        for ( const param of adp ) {
-            param.remove();
-        }
-    }
-};
+(() => {
 
-/**
- * This function adds any parameters specified by the
- * parameter 'pvp' to the form represented by param 'f'.
- * Any parameters added will be stored in a variable
- * called 'adp' and stored on the form.
- *
- * @param f - the target form
- * @param pvp - associative array of parameter
- *  key/value pairs to be added to the form as hidden input
- *  fields.
- */
-mojarra.apf = function apf(f, pvp) {
-    const adp = [];
-    f.adp = adp;
-    let i = 0;
-    for (const k of Object.keys(pvp) ) {
-        const p = document.createElement("input");
-        p.type = "hidden";
-        p.name = k;
-        p.value = pvp[k];
-        f.appendChild(p);
-        adp[i++] = p;
-    }
-};
+    const addedParameters = new WeakMap();
+
+    /**
+     * This function deletes any hidden parameters which 'apf' added to the form.
+     *
+     * @param f - the target form
+     */
+    mojarra.dpf = function dpf(f) {
+        const adp = addedParameters.get(f);
+        if (adp) {
+            for ( const param of adp ) {
+                param.remove();
+            }
+            addedParameters.delete(f);
+        }
+    };
+
+    /**
+     * This function adds any parameters specified by the
+     * parameter 'pvp' to the form represented by param 'f'.
+     * Any parameters added are remembered for removal by 'dpf'.
+     *
+     * @param f - the target form
+     * @param pvp - associative array of parameter
+     *  key/value pairs to be added to the form as hidden input
+     *  fields.
+     */
+    mojarra.apf = function apf(f, pvp) {
+        const adp = [];
+        addedParameters.set(f, adp);
+        for (const k of Object.keys(pvp) ) {
+            const p = document.createElement("input");
+            p.type = "hidden";
+            p.name = k;
+            p.value = pvp[k];
+            f.appendChild(p);
+            adp.push(p);
+        }
+    };
+
+})();
 
 /**
  * This is called by command link and command button.  It provides
@@ -3199,9 +3224,9 @@ mojarra.apf = function apf(f, pvp) {
  */
 mojarra.cljs = function cljs(f, pvp, t) {
     mojarra.apf(f, pvp);
-    const ft = f.target;
+    const ft = f.getAttribute("target");
     if (t) {
-        f.target = t;
+        f.setAttribute("target", t);
     }
 
     const input = document.createElement('input');
@@ -3210,7 +3235,11 @@ mojarra.cljs = function cljs(f, pvp, t) {
     input.click();
     input.remove();
 
-    f.target = ft;
+    if (ft === null) {
+        f.removeAttribute("target");
+    } else {
+        f.setAttribute("target", ft);
+    }
     mojarra.dpf(f);
 };
 

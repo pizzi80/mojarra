@@ -21,6 +21,7 @@ import static java.util.Collections.emptyList;
 
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,8 +51,6 @@ class UrlBuilder {
     public static final char PARAMETER_PAIR_SEPARATOR = '&';
     public static final char PARAMETER_NAME_VALUE_SEPARATOR = '=';
     public static final char FRAGMENT_SEPARATOR = '#';
-    public static final String WEBSOCKET_PROTOCOL = "ws";
-    public static final String PROTOCOL_SEPARATOR = "://";
 
     private final StringBuilder url;
     private String path;
@@ -178,17 +177,14 @@ class UrlBuilder {
     }
 
     protected void appendQueryString() {
-        boolean hasQueryString = false;
+        char nextSeparatorChar = QUERY_STRING_SEPARATOR;
+
+        if (queryString != null) {
+            url.append(QUERY_STRING_SEPARATOR).append(queryString);
+            nextSeparatorChar = PARAMETER_PAIR_SEPARATOR;
+        }
 
         if (parameters != null) {
-            char nextSeparatorChar;
-            if (queryString == null) {
-                nextSeparatorChar = QUERY_STRING_SEPARATOR;
-            } else {
-                nextSeparatorChar = PARAMETER_PAIR_SEPARATOR;
-                url.append(QUERY_STRING_SEPARATOR).append(queryString);
-            }
-
             for (Map.Entry<String, List<String>> param : parameters.entrySet()) {
                 for (String value : param.getValue()) {
                     url.append(nextSeparatorChar);
@@ -198,38 +194,10 @@ class UrlBuilder {
                     nextSeparatorChar = PARAMETER_PAIR_SEPARATOR;
                 }
             }
-            hasQueryString = true;
-        } else if (queryString != null) {
-            url.append(QUERY_STRING_SEPARATOR).append(queryString);
-            hasQueryString = true;
         }
 
-        FacesContext context = FacesContext.getCurrentInstance();
-        ClientWindow cw = context.getExternalContext().getClientWindow();
-        boolean appendClientWindow = false;
-        if (null != cw) {
-            appendClientWindow = cw.isClientWindowRenderModeEnabled(context);
-        }
-        if (appendClientWindow && -1 == url.indexOf(ResponseStateManager.CLIENT_WINDOW_URL_PARAM)) {
-            if (null != cw) {
-                String clientWindow = cw.getId();
-                if (!hasQueryString) {
-                    url.append(QUERY_STRING_SEPARATOR);
-                } else {
-                    url.append(PARAMETER_PAIR_SEPARATOR);
-                }
-                url.append(ResponseStateManager.CLIENT_WINDOW_URL_PARAM).append(PARAMETER_NAME_VALUE_SEPARATOR).append(clientWindow);
-
-                Map<String, String> additionalParams = cw.getQueryURLParameters(context);
-                if (null != additionalParams) {
-                    for (Map.Entry<String, String> cur : additionalParams.entrySet()) {
-                        url.append(PARAMETER_PAIR_SEPARATOR);
-                        url.append(cur.getKey()).append(UrlBuilder.PARAMETER_NAME_VALUE_SEPARATOR).append(cur.getValue());
-                    }
-                }
-            }
-        }
-
+        boolean hasQueryString = nextSeparatorChar == PARAMETER_PAIR_SEPARATOR;
+        appendClientWindow(FacesContext.getCurrentInstance(), url, hasQueryString, encoding);
     }
 
     protected void appendFragment() {
@@ -287,7 +255,41 @@ class UrlBuilder {
         }
     }
 
+    // ---------------------------------------------------------- Package Methods
+
+    /**
+     * Appends the client window id and the additional query parameters of the client window to the given URL, if client
+     * window rendering is enabled and the URL does not contain the client window id yet.
+     *
+     * @param context The involved faces context.
+     * @param url The URL to append to.
+     * @param hasQueryString Whether the URL already has a query string.
+     * @param encoding The character encoding to URL-encode with, or {@code null} for UTF-8.
+     */
+    static void appendClientWindow(FacesContext context, StringBuilder url, boolean hasQueryString, Charset encoding) {
+        ClientWindow cw = context.getExternalContext().getClientWindow();
+        if (cw == null || !cw.isClientWindowRenderModeEnabled(context) || url.indexOf(ResponseStateManager.CLIENT_WINDOW_URL_PARAM) != -1) {
+            return;
+        }
+
+        Charset charset = encoding != null ? encoding : StandardCharsets.UTF_8;
+        url.append(hasQueryString ? PARAMETER_PAIR_SEPARATOR : QUERY_STRING_SEPARATOR);
+        appendParameter(url, ResponseStateManager.CLIENT_WINDOW_URL_PARAM, cw.getId(), charset);
+
+        Map<String, String> additionalParams = cw.getQueryURLParameters(context);
+        if (additionalParams != null) {
+            for (Map.Entry<String, String> param : additionalParams.entrySet()) {
+                url.append(PARAMETER_PAIR_SEPARATOR);
+                appendParameter(url, param.getKey(), param.getValue(), charset);
+            }
+        }
+    }
+
     // --------------------------------------------------------- Private Methods
+
+    private static void appendParameter(StringBuilder url, String name, String value, Charset charset) {
+        url.append(URLEncoder.encode(name, charset)).append(PARAMETER_NAME_VALUE_SEPARATOR).append(URLEncoder.encode(String.valueOf(value), charset));
+    }
 
     private void cleanFragment() {
         if (fragment != null) {

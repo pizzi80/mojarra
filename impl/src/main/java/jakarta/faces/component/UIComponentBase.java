@@ -17,11 +17,12 @@
 
 package jakarta.faces.component;
 
+import static com.sun.faces.RIConstants.DYNAMIC_CHILD_COUNT;
+import static com.sun.faces.RIConstants.DYNAMIC_COMPONENT;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.MARK_CHILDREN_MODIFIED;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.MARK_CREATED;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.MARK_DELETED;
 import static com.sun.faces.facelets.tag.faces.ComponentSupport.REMOVED_CHILDREN;
-import static com.sun.faces.RIConstants.DYNAMIC_COMPONENT;
 import static com.sun.faces.facelets.tag.faces.core.FacetHandler.KEY;
 import static com.sun.faces.util.Util.isAllNull;
 import static com.sun.faces.util.Util.isEmpty;
@@ -67,6 +68,7 @@ import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import com.sun.faces.component.NestedIterators;
 import com.sun.faces.util.PropertyAccessors;
 
 import jakarta.el.ELException;
@@ -134,6 +136,14 @@ public abstract class UIComponentBase extends UIComponent {
     static final String STANDARD_COMPONENT_PACKAGE = "jakarta.faces.component.";
 
     /**
+     * Whether the given component is a standard component, the only kind which records its set attributes in the
+     * {@link #ATTRIBUTES_THAT_ARE_SET} list.
+     */
+    static boolean isStandardComponent(UIComponent component) {
+        return component.getClass().getName().startsWith(STANDARD_COMPONENT_PACKAGE);
+    }
+
+    /**
      * This class's reflective metadata (property descriptors, access-suppressed accessor methods and generated getter
      * invokers), shared by all instances through the {@link #COMPONENT_METADATA} cache.
      */
@@ -157,12 +167,13 @@ public abstract class UIComponentBase extends UIComponent {
 
     // Facelets framework markers, read per component on every Facelets refresh (findChildByTagId, deletion
     // marking, facet-name and child-modified checks). Cached on fields so AttributesMap.get/containsKey skip
-    // the per-read state-map lookup; writes still flow through the attributes map (AttributesMap.put/remove),
-    // so saved/restored state is unchanged. See markerGet/markerContains/markerPut/markerRemove.
+    // the per-read state-map lookup; writes flow through the attributes map (AttributesMap.put/remove), which
+    // decides per marker whether it is also kept in the state map. See markerGet/markerPut/markerRemove.
     private String markCreated;            // ComponentSupport.MARK_CREATED (tag id)
     private String facetName;              // FacetHandler.KEY
     private Object removedChildren;        // ComponentSupport.REMOVED_CHILDREN (Collection)
     private Object dynamicComponent;       // RIConstants.DYNAMIC_COMPONENT (Integer index)
+    private Object dynamicChildCount;      // RIConstants.DYNAMIC_CHILD_COUNT (set-once marker)
     private boolean markDeleted;           // ComponentSupport.MARK_DELETED
     private boolean markChildrenModified;  // ComponentSupport.MARK_CHILDREN_MODIFIED
     private boolean added;                 // setParent re-entrancy guard
@@ -183,8 +194,8 @@ public abstract class UIComponentBase extends UIComponent {
 
     // Cached first NamingContainer ancestor, resolved lazily by getNamingContainerAncestor(). Depends only
     // on the parent chain, so it survives UIData/UIRepeat row iteration (which changes rowIndex and clientIds
-    // but not the tree) and lets the per-row clientId recompute skip the parent-chain walk. Invalidated only
-    // in setParent (the sole place this component's parent chain changes).
+    // but not the tree) and lets the per-row clientId recompute skip the parent-chain walk. Cleared by setParent of
+    // this component, and by an add or move of an ancestor which changes its parent chain.
     private UIComponent namingContainerAncestor;
 
     /**
@@ -193,6 +204,25 @@ public abstract class UIComponentBase extends UIComponent {
      * </p>
      */
     private UIComponent parent;
+
+    /**
+     * The parent this component was last removed from, while it has no parent. Descendants keep the client ids and
+     * naming container ancestors of that parent chain, and keep them after a re-add to the same parent with an unchanged
+     * parent chain. Set to this component itself once a naming container ancestor or client id within the parentless
+     * subtree is resolved through it, so that the next add clears the descendants. The old parent, and with it the old
+     * component tree, stays referenced until the next add.
+     */
+    private UIComponent detachedParent;
+
+    /**
+     * Incremented whenever the parent chain of this component changes.
+     */
+    private int parentChainVersion;
+
+    /**
+     * The {@link #parentChainVersion} of {@link #detachedParent} at the moment this component was removed from it.
+     */
+    private int detachedParentChainVersion;
 
     /**
      * Per-component cache of the resolved {@link Renderer} for this component's renderer type.
@@ -236,15 +266,18 @@ public abstract class UIComponentBase extends UIComponent {
     private transient boolean rendererTypeSet;
 
     /**
-     * Encode-scoped cache of {@link #isRendered()}. Within a single component encode the renderer's
-     * {@code shouldEncode}, {@code encodeChildren} and {@code encodeEnd} all re-consult {@code isRendered()},
-     * each otherwise re-reading {@code rendered} from the StateHelper. {@link #encodeBegin} computes it once and
-     * holds it here for the {@code encodeBegin}..{@code encodeEnd} window (covering both the {@code encodeAll} and
-     * renderer {@code encodeRecursive} paths, which both flow through those methods); {@link #encodeEnd} clears it.
-     * {@code rendered} cannot change mid-encode, so the cached value is authoritative for that window. It is
-     * recomputed fresh on every {@code encodeBegin}, so an encode that aborts before {@code encodeEnd} cannot leave
-     * a stale value in effect. {@code null} means "not currently encoding" — reads fall through to the StateHelper.
-     * Transient: never part of view state.
+     * Whether the state which the last call of {@link #restoreState(FacesContext, Object)} restored was a full state. A
+     * subclass in this package reads it right after <code>super.restoreState()</code>, to clear a part of its own which a
+     * full state holds as <code>null</code>.
+     */
+    transient boolean restoredFullState;
+
+    /**
+     * Encode-scoped cache of {@link #isRendered()}, filled by {@code encodeBegin} and cleared by {@code encodeEnd}.
+     * Within a single component encode the renderer's {@code shouldEncode}, {@code encodeChildren} and {@code encodeEnd}
+     * all re-consult {@code isRendered()}, each otherwise re-reading {@code rendered} from the StateHelper. An encode
+     * which aborts before {@code encodeEnd} leaves the value behind. {@code null} means "not currently encoding": reads
+     * fall through to the StateHelper. Transient: never part of view state.
      */
     private transient Boolean cachedIsRendered;
 
@@ -318,6 +351,9 @@ public abstract class UIComponentBase extends UIComponent {
         // If the clientId is not yet set
         if (clientId == null) {
             UIComponent namingContainerAncestor = getNamingContainerAncestor();
+            if (namingContainerAncestor == null) {
+                markResolvedThroughIfParentless(this);
+            }
 
             // Give the parent the opportunity to first grab a unique clientId
             String parentId = getParentId(context, namingContainerAncestor);
@@ -383,15 +419,25 @@ public abstract class UIComponentBase extends UIComponent {
         // The parent chain changed, so the cached NamingContainer ancestor is no longer valid.
         namingContainerAncestor = null;
         // The client id is derived from the parent chain, so a reparent invalidates it too.
-        clientId = null;
+        clearCachedClientId();
 
         if (parent == null) {
             if (this.parent != null) {
                 doPreRemoveProcessing(FacesContext.getCurrentInstance(), this);
+                detachedParent = this.parent;
+                if (detachedParent instanceof UIComponentBase) {
+                    detachedParentChainVersion = ((UIComponentBase) detachedParent).parentChainVersion;
+                }
                 this.parent = parent;
             }
             compositeParent = null;
         } else {
+            if (isParentChainChangedBy(parent)) {
+                parentChainVersion++;
+                clearParentChainDependentState();
+                clearCachedParentChainStateOfDescendants(this);
+            }
+            detachedParent = null;
             this.parent = parent;
             if (!added) {
 
@@ -637,8 +683,9 @@ public abstract class UIComponentBase extends UIComponent {
         pushComponentToEL(context, null);
 
         // Memoize rendered for this component's encode pass: the renderer's shouldEncode, encodeChildren and
-        // encodeEnd re-consult isRendered() and would otherwise re-read the StateHelper each time. Recomputed fresh
-        // here (rather than relying on a prior clear) so an encode that aborted before encodeEnd leaves no stale value.
+        // encodeEnd re-consult isRendered() and would otherwise re-read the StateHelper each time.
+        // This evaluation cannot reuse the check in encodeAll(), which ran before pushComponentToEL: #{component} is the
+        // parent there and this component here, so both can answer differently.
         cachedIsRendered = isRendered();
         if (!cachedIsRendered) {
             return;
@@ -1390,6 +1437,8 @@ public abstract class UIComponentBase extends UIComponent {
             throw new NullPointerException();
         }
 
+        restoredFullState = state != null && ((Object[]) state).length == 7;
+
         if (state == null) {
             return;
         }
@@ -1401,40 +1450,50 @@ public abstract class UIComponentBase extends UIComponent {
                 listeners = new AttachedObjectListHolder<>();
             }
             listeners.restoreState(context, values[0]);
+        } else if (restoredFullState) {
+            listeners = null;
         }
 
         if (values[1] != null) {
             Map<Class<? extends SystemEvent>, List<SystemEventListener>> restoredListeners = restoreSystemEventListeners(context, values[1]);
-            if (listenersByEventClass != null) {
+            if (listenersByEventClass != null && !restoredFullState) {
                 listenersByEventClass.putAll(restoredListeners);
             } else {
                 listenersByEventClass = restoredListeners;
             }
-            if (values.length != 7) {
+            if (!restoredFullState) {
                 // Partial-state delta: a listener changed after markInitialState; keep it dirty so the change stays
                 // in the delta across subsequent postbacks (mirrors bindingsModified / rendererTypeSet below).
                 systemEventListenersModified = true;
             }
+        } else if (restoredFullState) {
+            listenersByEventClass = null;
         }
 
         if (values[2] != null) {
             behaviors = restoreBehaviorsState(context, values[2]);
+        } else if (restoredFullState) {
+            behaviors = null;
         }
 
         if (values[3] != null) {
             bindings = restoreBindingsState(context, values[3]);
-            if (values.length != 7) {
+            if (!restoredFullState) {
                 // Partial-state delta: a value expression changed after markInitialState; keep it dirty so
                 // the change stays in the delta across subsequent postbacks (mirrors rendererTypeSet below).
                 bindingsModified = true;
             }
+        } else if (restoredFullState) {
+            bindings = null;
         }
 
         if (values[4] != null) {
             getStateHelper().restoreState(context, values[4]);
+        } else if (restoredFullState && stateHelper != null) {
+            stateHelper.restoreState(context, ComponentStateHelper.EMPTY_FULL_STATE);
         }
 
-        if (values.length == 7) {
+        if (restoredFullState) {
             // Full state is authoritative and runs no buildView reconstruction: restore rendererType
             // exactly (including an explicit null, which must overwrite a constructor-set default) and
             // the id, then sync the field-backed markers from the restored attributes map.
@@ -1506,29 +1565,56 @@ public abstract class UIComponentBase extends UIComponent {
             return null;
         }
 
-        Object result;
-        Class<?> mapOrCollectionClass = attachedObject.getClass();
-        boolean newWillSucceed = true;
-        // first, test for newability of the class.
-        try {
-            int modifiers = mapOrCollectionClass.getModifiers();
-            newWillSucceed = Modifier.isPublic(modifiers);
-            if (newWillSucceed) {
-                newWillSucceed = null != mapOrCollectionClass.getConstructor();
-            }
-        } catch (Exception e) {
-            newWillSucceed = false;
+        return saveAttachedState(context, attachedObject, attachedObject.getClass(), false);
+    }
+
+    /**
+     * Whether {@link #restoreAttachedState} can create an instance of the given class: it is public, not abstract, and
+     * has a public no-argument constructor.
+     *
+     * @param type the class.
+     * @return whether the class can be instantiated on restore.
+     */
+    static boolean isNewable(Class<?> type) {
+        int modifiers = type.getModifiers();
+        if (!Modifier.isPublic(modifiers) || Modifier.isAbstract(modifiers)) {
+            return false;
         }
+        try {
+            type.getConstructor();
+            return true;
+        } catch (NoSuchMethodException | SecurityException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Save the given attached object as {@link #saveAttachedState(FacesContext, Object)} does, but record the given
+     * class as the class of a <code>Map</code> or <code>Collection</code>, so that {@link #restoreAttachedState}
+     * restores it as an instance of that class. When that class cannot be instantiated, the object is saved whole, as
+     * {@link #saveAttachedState(FacesContext, Object)} saves an object of such a class.
+     *
+     * @param context the {@link FacesContext} for this request.
+     * @param attachedObject the object to save, not <code>null</code>.
+     * @param mapOrCollectionClass the class to record for a <code>Map</code> or <code>Collection</code>.
+     * @param keepNullItems whether a <code>null</code> item of a <code>Collection</code> is saved, so that it restores
+     * at its position, or left out.
+     * @return The state object to be saved.
+     */
+    static Object saveAttachedState(FacesContext context, Object attachedObject, Class<?> mapOrCollectionClass, boolean keepNullItems) {
+        Object result;
+        boolean newWillSucceed = isNewable(mapOrCollectionClass);
 
         if (newWillSucceed && attachedObject instanceof Collection) {
             Collection attachedCollection = (Collection) attachedObject;
             List<StateHolderSaver> resultList = new ArrayList<>(attachedCollection.size() + 1);
             resultList.add(new StateHolderSaver(context, mapOrCollectionClass));
             for (Object item : attachedCollection) {
-                if (item != null) {
-                    if (item instanceof StateHolder && ((StateHolder) item).isTransient()) {
-                        continue;
+                if (item == null) {
+                    if (keepNullItems) {
+                        resultList.add(new StateHolderSaver(context, null));
                     }
+                } else if (!(item instanceof StateHolder && ((StateHolder) item).isTransient())) {
                     resultList.add(new StateHolderSaver(context, item));
                 }
             }
@@ -1740,8 +1826,9 @@ public abstract class UIComponentBase extends UIComponent {
     // always negative on a stable tree) are field reads, not HashMap lookups. Partial-state restore (the
     // default) is self-correcting: fresh component instances start absent and buildView re-puts the present
     // markers. Full-state restore deserializes without buildView, so it repopulates the fields from the
-    // restored attributes map (see restoreMarkersFromState). markerGet returns NOT_MARKER for non-marker
-    // keys, telling AttributesMap to fall through to its normal property/attribute resolution.
+    // restored attributes map (see restoreMarkersFromState). The two dynamic markers are re-put by the replay
+    // of the saved dynamic actions under either state saving method instead. markerGet returns NOT_MARKER for
+    // non-marker keys, telling AttributesMap to fall through to its normal property/attribute resolution.
 
     private static final Object NOT_MARKER = new Object();
 
@@ -1757,6 +1844,9 @@ public abstract class UIComponentBase extends UIComponent {
         }
         if (DYNAMIC_COMPONENT.equals(key)) {
             return dynamicComponent;
+        }
+        if (DYNAMIC_CHILD_COUNT.equals(key)) {
+            return dynamicChildCount;
         }
         if (MARK_DELETED.equals(key)) {
             return markDeleted ? Boolean.TRUE : null;
@@ -1778,6 +1868,8 @@ public abstract class UIComponentBase extends UIComponent {
             removedChildren = value;
         } else if (DYNAMIC_COMPONENT.equals(key)) {
             dynamicComponent = value;
+        } else if (DYNAMIC_CHILD_COUNT.equals(key)) {
+            dynamicChildCount = value;
         } else if (MARK_DELETED.equals(key)) {
             markDeleted = Boolean.TRUE.equals(value);
         } else if (MARK_CHILDREN_MODIFIED.equals(key)) {
@@ -1797,6 +1889,8 @@ public abstract class UIComponentBase extends UIComponent {
             removedChildren = null;
         } else if (DYNAMIC_COMPONENT.equals(key)) {
             dynamicComponent = null;
+        } else if (DYNAMIC_CHILD_COUNT.equals(key)) {
+            dynamicChildCount = null;
         } else if (MARK_DELETED.equals(key)) {
             markDeleted = false;
         } else if (MARK_CHILDREN_MODIFIED.equals(key)) {
@@ -1807,8 +1901,17 @@ public abstract class UIComponentBase extends UIComponent {
         return true;
     }
 
+    private static boolean isFieldOnlyMarker(String key) {
+        return MARK_DELETED.equals(key)
+            || MARK_CREATED.equals(key)
+            || KEY.equals(key)
+            || DYNAMIC_COMPONENT.equals(key)
+            || DYNAMIC_CHILD_COUNT.equals(key);
+    }
+
     // Full-state restore deserializes the tree without re-running buildView, so the marker fields are synced
-    // from the restored attributes map here. Partial-state restore re-puts them via buildView instead.
+    // from the restored attributes map here. Partial-state restore re-puts them via buildView instead. The two
+    // dynamic markers are only in the restored attributes map of state saved by an older version.
     @SuppressWarnings("unchecked")
     private void restoreMarkersFromState() {
         Map<String, Object> attrs = (Map<String, Object>) getStateHelper().get(PropertyKeys.attributes);
@@ -1818,10 +1921,77 @@ public abstract class UIComponentBase extends UIComponent {
         markCreated = (String) attrs.get(MARK_CREATED);
         facetName = (String) attrs.get(KEY);
         removedChildren = attrs.get(REMOVED_CHILDREN);
-        dynamicComponent = attrs.get(DYNAMIC_COMPONENT);
+        dynamicComponent = removeRestoredMarker(DYNAMIC_COMPONENT);
+        dynamicChildCount = removeRestoredMarker(DYNAMIC_CHILD_COUNT);
         markDeleted = Boolean.TRUE.equals(attrs.get(MARK_DELETED));
         markChildrenModified = Boolean.TRUE.equals(attrs.get(MARK_CHILDREN_MODIFIED));
         setCompositeComponentFlag(attrs.containsKey(COMPONENT_RESOURCE_KEY));
+    }
+
+    // A field-only marker is in a restored state map only when an older version saved it; drop it so it is not
+    // saved again.
+    private Object removeRestoredMarker(String key) {
+        getStateHelper().remove(PropertyKeysPrivate.attributesThatAreSet, key);
+        return getStateHelper().remove(PropertyKeys.attributes, key);
+    }
+
+    private static void clearCachedParentChainStateOfDescendants(UIComponent component) {
+        if (component.getChildCount() > 0) {
+            List<UIComponent> children = component.getChildren();
+            for (int i = 0, size = children.size(); i < size; i++) {
+                clearCachedParentChainState(children.get(i));
+            }
+        }
+        if (component.getFacetCount() > 0) {
+            for (UIComponent facet : component.getFacets().values()) {
+                clearCachedParentChainState(facet);
+            }
+        }
+    }
+
+    private static void clearCachedParentChainState(UIComponent component) {
+        if (component instanceof UIComponentBase) {
+            UIComponentBase base = (UIComponentBase) component;
+            base.parentChainVersion++;
+            base.clearParentChainDependentState();
+            base.clearCachedClientId();
+            base.namingContainerAncestor = null;
+        } else if (component.getId() != null) {
+            component.setId(component.getId());
+        }
+        clearCachedParentChainStateOfDescendants(component);
+    }
+
+    /**
+     * Clear the cached client id of this component, which is derived from its parent chain.
+     */
+    void clearCachedClientId() {
+        clientId = null;
+    }
+
+    /**
+     * Clear the state of this component which depends on its parent chain, other than its cached client id and naming
+     * container ancestor. Called when this component is added after its parent chain changed, or when an ancestor is
+     * moved. Not called on a first add without anything resolved through its parent chain, so state computed while
+     * parentless must not be cached.
+     */
+    void clearParentChainDependentState() {
+        NestedIterators.clearNestedOf(this);
+    }
+
+    /**
+     * Whether adding this component to the given parent changes the parent chain its descendants have cached. A first
+     * add without any naming container ancestor or client id resolved through this component changes nothing cached.
+     */
+    private boolean isParentChainChangedBy(UIComponent parent) {
+        if (this.parent != null) {
+            return this.parent != parent;
+        }
+        if (detachedParent == null) {
+            return false;
+        }
+        return detachedParent != parent || !(parent instanceof UIComponentBase)
+                || ((UIComponentBase) parent).parentChainVersion != detachedParentChainVersion;
     }
 
     private void doPostAddProcessing(FacesContext context, UIComponent added) {
@@ -2380,19 +2550,21 @@ public abstract class UIComponentBase extends UIComponent {
             }
 
             // markerPut keeps the field cache in sync for framework markers; a marker not exempted below is also
-            // mirrored into the attributes map so full-state restore can read it back. The exempted three are
+            // mirrored into the attributes map so full-state restore can read it back. The exempted ones are
             // field-only, which is what keeps them out of the StateHelper on every Facelets build: MARK_DELETED and
-            // the facet name are build-time flags that are always cleared again before state is saved, and
+            // the facet name are build-time flags that are always cleared again before state is saved,
             // MARK_CREATED is re-attached to the attributes map at full-state save (saveState), partial state
-            // rebuilding it via buildView. Exempting a further marker requires it to meet that same condition.
+            // rebuilding it via buildView, and the two dynamic markers are set again from the saved dynamic actions
+            // on restore, by either state management strategy. Exempting a further marker requires it to meet that
+            // same condition.
             boolean marker = component.markerPut(keyValue, value);
-            if (marker && (MARK_DELETED.equals(keyValue) || MARK_CREATED.equals(keyValue) || KEY.equals(keyValue))) {
+            if (marker && isFieldOnlyMarker(keyValue)) {
                 return null;
             }
 
             if (ATTRIBUTES_THAT_ARE_SET.equals(keyValue)) {
                 if (value instanceof List) {
-                    component.getStateHelper().put(UIComponent.PropertyKeysPrivate.attributesThatAreSet, value);
+                    putAttributesThatAreSet(value);
                 }
                 return null;
             }
@@ -2465,6 +2637,8 @@ public abstract class UIComponentBase extends UIComponent {
                 throw new NullPointerException();
             }
             boolean marker = component.markerRemove(key);
+            // MARK_CREATED and the dynamic markers can be in a restored state map: full state, or state saved by
+            // an older version.
             if (marker && (MARK_DELETED.equals(key) || KEY.equals(key))) {
                 return null;
             }
@@ -2594,6 +2768,21 @@ public abstract class UIComponentBase extends UIComponent {
                 component.setCompositeComponentFlag(true);
             }
             return component.getStateHelper().put(PropertyKeys.attributes, key, value);
+        }
+
+        /**
+         * For a standard component the list is not part of the delta. {@link ComponentStateHelper#restoreState} records
+         * each restored property in it again, and {@link StateHelper#add} puts every other name in the delta. The list
+         * must therefore never be the same instance as a list in the delta. Other components cannot rebuild the list, so
+         * it stays in their delta.
+         */
+        private void putAttributesThatAreSet(Object value) {
+            StateHelper stateHelper = component.getStateHelper();
+            if (stateHelper instanceof ComponentStateHelper componentStateHelper && isStandardComponent(component)) {
+                componentStateHelper.putWithoutDelta(PropertyKeysPrivate.attributesThatAreSet, value);
+            } else {
+                stateHelper.put(PropertyKeysPrivate.attributesThatAreSet, value);
+            }
         }
 
         private Object invokeReader(Function<Object, Object> reader) {
@@ -3712,25 +3901,43 @@ public abstract class UIComponentBase extends UIComponent {
             return namingContainerAncestor;
         }
 
-        // Resolve via the parent's (memoized) ancestor rather than walking the whole chain: each level is
-        // cached, so building/visiting the tree is O(n) instead of an O(depth) walk per component. The value
-        // is identical to the walk, with the same invalidation point (setParent clears the field).
+        // Each level memoizes its ancestor through the parent's, so resolving it for a whole tree is O(n).
         UIComponent parent = getParent();
+        if (parent == null) {
+            return null;
+        }
         if (parent instanceof NamingContainer) {
             return namingContainerAncestor = parent;
         }
+        markResolvedThroughIfParentless(parent);
         if (parent instanceof UIComponentBase) {
             return namingContainerAncestor = ((UIComponentBase) parent).getNamingContainerAncestor();
         }
 
         // Rare: a non-UIComponentBase parent has no memoized ancestor, so fall back to the chain walk.
+        UIComponent root = parent;
         for (UIComponent ancestor = parent; ancestor != null; ancestor = ancestor.getParent()) {
             if (ancestor instanceof NamingContainer) {
                 return namingContainerAncestor = ancestor;
             }
+            root = ancestor;
         }
+        markResolvedThroughIfParentless(root);
 
         return null;
+    }
+
+    /**
+     * Marks the given component, when it has no parent, as having a naming container ancestor or client id resolved
+     * through it, so that its next add clears the descendants.
+     */
+    static void markResolvedThroughIfParentless(UIComponent component) {
+        if (component instanceof UIComponentBase && component.getParent() == null) {
+            UIComponentBase base = (UIComponentBase) component;
+            if (base.detachedParent != base) {
+                base.detachedParent = base;
+            }
+        }
     }
 
     /**

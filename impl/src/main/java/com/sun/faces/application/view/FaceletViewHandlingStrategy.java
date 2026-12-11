@@ -24,7 +24,11 @@ import static com.sun.faces.RIConstants.FLOW_DEFINITION_ID_SUFFIX;
 import static com.sun.faces.config.WebConfiguration.WebContextInitParameter.FaceletsBufferSize;
 import static com.sun.faces.config.WebConfiguration.WebContextInitParameter.FaceletsViewMappings;
 import static com.sun.faces.config.WebConfiguration.WebContextInitParameter.StateSavingMethod;
+import static com.sun.faces.context.StateContext.addDynamicChild;
 import static com.sun.faces.context.StateContext.getStateContext;
+import static com.sun.faces.context.StateContext.markDynamicallyAdded;
+import static com.sun.faces.context.StateContext.markIfAlreadyInPlace;
+import static com.sun.faces.context.StateContext.placeDynamicChildren;
 import static com.sun.faces.facelets.tag.ui.UIDebug.debugRequest;
 import static com.sun.faces.renderkit.RenderKitUtils.getResponseStateManager;
 import static com.sun.faces.util.ComponentStruct.ADD;
@@ -104,12 +108,9 @@ import jakarta.faces.context.ExternalContext;
 import jakarta.faces.context.FacesContext;
 import jakarta.faces.context.ResponseWriter;
 import jakarta.faces.event.ActionEvent;
-import jakarta.faces.event.MethodExpressionActionListener;
-import jakarta.faces.event.MethodExpressionValueChangeListener;
 import jakarta.faces.event.PostAddToViewEvent;
 import jakarta.faces.event.ValueChangeEvent;
 import jakarta.faces.render.RenderKit;
-import jakarta.faces.validator.MethodExpressionValidator;
 import jakarta.faces.view.ActionSourceAttachedObjectHandler;
 import jakarta.faces.view.ActionSourceAttachedObjectTarget;
 import jakarta.faces.view.AttachedObjectHandler;
@@ -142,6 +143,9 @@ import com.sun.faces.facelets.impl.XMLFrontMatterSaver;
 import com.sun.faces.facelets.tag.SavedBuildTimeDecisions;
 import com.sun.faces.facelets.tag.composite.CompositeComponentBeanInfo;
 import com.sun.faces.facelets.tag.faces.CompositeComponentTagHandler;
+import com.sun.faces.facelets.tag.faces.PartialMethodExpressionActionListener;
+import com.sun.faces.facelets.tag.faces.PartialMethodExpressionValidator;
+import com.sun.faces.facelets.tag.faces.PartialMethodExpressionValueChangeListener;
 import com.sun.faces.facelets.tag.ui.UIDebug;
 import com.sun.faces.io.FastStringWriter;
 import com.sun.faces.renderkit.RenderKitUtils;
@@ -338,11 +342,12 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                 return;
             }
             Facelet facelet = faceletFactory.getFacelet(ctx, view.getViewId());
+            BuildTimeDecisions previousBuild = BuildTimeDecisions.begin(ctx, view);
             // Disable events from being intercepted by the StateContext by
             // virtue of re-applying the handlers.
             try {
                 stateCtx.setTrackViewModifications(false);
-                BuildTimeDecisions.reset(ctx);
+                stateCtx.syncIndexesOfDynamicChildren();
                 facelet.apply(ctx, view);
                 reapplyDynamicActions(ctx);
                 if (stateCtx.isPartialStateSaving(ctx, view.getViewId())) {
@@ -352,6 +357,7 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                 }
             } finally {
                 stateCtx.setTrackViewModifications(true);
+                BuildTimeDecisions.end(ctx, previousBuild);
             }
 
             return;
@@ -371,10 +377,10 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
         Facelet facelet = faceletFactory.getFacelet(ctx, view.getViewId());
 
         // populate UIViewRoot
+        BuildTimeDecisions previousBuild = BuildTimeDecisions.begin(ctx, view);
         try {
             ctx.getAttributes().put(IS_BUILDING_INITIAL_STATE, Boolean.TRUE);
             stateCtx.setTrackViewModifications(false);
-            BuildTimeDecisions.reset(ctx);
             facelet.apply(ctx, view);
 
             if (facelet instanceof XMLFrontMatterSaver) {
@@ -407,6 +413,7 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
             startTrackViewModifications(ctx, view);
         } finally {
             ctx.getAttributes().remove(IS_BUILDING_INITIAL_STATE);
+            BuildTimeDecisions.end(ctx, previousBuild);
         }
         ctx.getApplication().publishEvent(ctx, PostAddToViewEvent.class, UIViewRoot.class, view);
         markInitialState(ctx, view);
@@ -427,7 +434,7 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                 && !view.isTransient()
                 && stateCtx.isPartialStateSaving(ctx, view.getViewId())
                 && isEmpty(stateCtx.getDynamicActions())
-                && BuildTimeDecisions.reproducesBuild(ctx);
+                && BuildTimeDecisions.reproducesBuild(ctx, view);
     }
 
     /**
@@ -580,7 +587,7 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
     public BeanInfo getComponentMetadata(FacesContext context, Resource ccResource) {
         DefaultFaceletFactory factory = RequestStateManager.get(context, FACELET_FACTORY);
 
-        if (factory.needsToBeRefreshed(ccResource.getURL())) {
+        if (factory.canRefresh() && factory.needsToBeRefreshed(ccResource.getURL())) {
             metadataCache.remove(ccResource);
         }
 
@@ -691,6 +698,10 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
         BeanInfo componentBeanInfo = (BeanInfo) topLevelComponent.getAttributes().get(BEANINFO_KEY);
         // PENDING(edburns): log error message if componentBeanInfo is null;
         if (componentBeanInfo == null) {
+            return;
+        }
+
+        if (componentBeanInfo instanceof CompositeComponentBeanInfo && !((CompositeComponentBeanInfo) componentBeanInfo).mayHoldMethodExpressions()) {
             return;
         }
 
@@ -1322,7 +1333,7 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
             String targetAttributeName = ve != null ? (String) ve.getValue(context.getELContext()) : EMPTY_STRING;
 
             boolean isSpecialAttributeName = Util.isSpecialAttributeName(name) || Util.isSpecialAttributeName(targetAttributeName);
-            result = !isSpecialAttributeName && (pd.getValue("type") != null || pd.getValue("method-signature") == null);
+            result = !isSpecialAttributeName && (pd.getValue("method-signature") == null || pd.getValue("type") != null);
 
             return result;
         }
@@ -1515,7 +1526,7 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                 MethodExpression me = f.createMethodExpression(ctx.getELContext(), ve.getExpressionString(), Void.TYPE, ACTION_LISTENER_ARGS);
                 MethodExpression noArg = f.createMethodExpression(ctx.getELContext(), ve.getExpressionString(), Void.TYPE, NO_ARGS);
 
-                ((ActionSource) target).addActionListener(new MethodExpressionActionListener(new ContextualCompositeMethodExpression(ve, me),
+                ((ActionSource) target).addActionListener(new PartialMethodExpressionActionListener(new ContextualCompositeMethodExpression(ve, me),
                         new ContextualCompositeMethodExpression(ve, noArg)));
 
             }
@@ -1546,7 +1557,7 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                 ExpressionFactory f = ctx.getApplication().getExpressionFactory();
                 MethodExpression me = f.createMethodExpression(ctx.getELContext(), ve.getExpressionString(), Void.TYPE, VALIDATOR_ARGS);
 
-                ((EditableValueHolder) target).addValidator(new MethodExpressionValidator(new ContextualCompositeMethodExpression(ve, me)));
+                ((EditableValueHolder) target).addValidator(new PartialMethodExpressionValidator(new ContextualCompositeMethodExpression(ve, me)));
             }
 
             @Override
@@ -1577,8 +1588,9 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                 MethodExpression me = f.createMethodExpression(ctx.getELContext(), ve.getExpressionString(), Void.TYPE, VALUE_CHANGE_LISTENER_ARGS);
                 MethodExpression noArg = f.createMethodExpression(ctx.getELContext(), ve.getExpressionString(), Void.TYPE, NO_ARGS);
 
-                ((EditableValueHolder) target).addValueChangeListener(new MethodExpressionValueChangeListener(new ContextualCompositeMethodExpression(ve, me),
-                        new ContextualCompositeMethodExpression(ve, noArg)));
+                ((EditableValueHolder) target).addValueChangeListener(
+                        new PartialMethodExpressionValueChangeListener(new ContextualCompositeMethodExpression(ve, me),
+                                new ContextualCompositeMethodExpression(ve, noArg)));
 
             }
 
@@ -1825,27 +1837,8 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                     reapplyDynamicAdd(context, action, componentIndex);
                 }
             }
+            placeDynamicChildren(actions, componentIndex);
         }
-    }
-
-    /**
-     * Returns the index the given action's child must be reapplied at. The action carries it, as the component
-     * does not necessarily survive to hold it: a facelet-created child which was dynamically moved to another
-     * parent is deleted and recreated by this very refresh, losing its marker. The marker on the component is
-     * only consulted for state saved before the action carried the index.
-     *
-     * @param struct the component struct.
-     * @param child the child being reapplied.
-     * @return the index within the parent's children, or {@link ComponentStruct#APPEND} to append.
-     */
-    private static int indexOf(ComponentStruct struct, UIComponent child) {
-        if (struct.getIndex() != ComponentStruct.APPEND) {
-            return struct.getIndex();
-        }
-        if (child.getAttributes().get(DYNAMIC_COMPONENT) instanceof Integer index) {
-            return index;
-        }
-        return ComponentStruct.APPEND;
     }
 
     /**
@@ -1870,28 +1863,11 @@ public class FaceletViewHandlingStrategy extends ViewHandlingStrategy {
                 if (struct.getFacetName() != null) {
                     parent.getFacets().remove(struct.getFacetName());
                     parent.getFacets().put(struct.getFacetName(), child);
+                    markDynamicallyAdded(child, ComponentStruct.APPEND);
                     child.getClientId();
-                } else if (child.getParent() != parent) {
-                    int childIndex = indexOf(struct, child);
-                    child.setId(struct.getId());
-                    int storedIndex;
-                    if (childIndex >= parent.getChildCount() || childIndex == -1) {
-                        parent.getChildren().add(child);
-                        storedIndex = parent.getChildCount() - 1;
-                    } else {
-                        parent.getChildren().add(childIndex, child);
-                        storedIndex = childIndex;
-                    }
-                    child.getClientId();
-                    // Position the child was added at; avoids an O(n) getChildren().indexOf(child) per dynamic add.
-                    child.getAttributes().put(DYNAMIC_COMPONENT, storedIndex);
+                } else if (!markIfAlreadyInPlace(parent, child, struct)) {
+                    addDynamicChild(parent, child, struct);
                 }
-                // else: the child survived the facelet refresh already attached under this parent
-                // (markForDeletion deletes only facelet-created MARK_CREATED siblings, never the
-                // programmatically-added ones) and the refresh preserves their relative order, so it is
-                // already in place. Re-inserting it would erase+re-add via getChildren().add — an O(n)
-                // indexOf per action, i.e. O(n^2) over a large dynamic subtree — only to reproduce the
-                // position it already holds. Leave it; the bookkeeping below still runs.
                 stateContext.getDynamicComponents().put(struct.getClientId(), child);
                 if (child.getChildCount() == 0 && child.getFacetCount() == 0) {
                     componentIndex.put(struct.getClientId(), child);

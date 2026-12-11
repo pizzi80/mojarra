@@ -30,7 +30,7 @@ import java.util.Set;
  * <p>
  * This is solely for the removed children ids of {@link com.sun.faces.context.StateContext.StatelessAddRemoveListener}.
  * It supports only what that use case needs: {@code add}, {@code remove}, {@code contains} and {@code isEmpty}
- * with non-null elements. The other {@link Set} methods do not fully honor the {@link Set} contract.
+ * with non-null elements, where {@code remove} also gets {@code null} for a child which no tag created. The other {@link Set} methods do not fully honor the {@link Set} contract.
  * <p>
  * Instances end up in the full view state, so the class name is part of the serialized state.
  *

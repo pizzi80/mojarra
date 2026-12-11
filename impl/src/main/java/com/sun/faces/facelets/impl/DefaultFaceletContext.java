@@ -71,20 +71,36 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
 
     private final Map<String, Integer> ids;
     /**
-     * Per-tag unique-id counters for this build, one {@code int[]} per Facelet, indexed by the slot a tag handler
-     * reserved through {@link DefaultFacelet#getIdSlot(String)}. Shared across the whole context chain (like
+     * Per-tag unique-id counters for this build, one {@link SlotCounters} per Facelet, whose counts are indexed by the
+     * slot a tag handler reserved through {@link DefaultFacelet#getIdSlot(String)}. Shared across the whole context chain (like
      * {@link #ids}) so a Facelet included twice in one build keeps counting where the first inclusion left off.
      */
-    private final Map<DefaultFacelet, int[]> idCounters;
+    private final Map<DefaultFacelet, SlotCounters> idCounters;
     /** {@link #facelet}'s entry in {@link #idCounters}, resolved on first use. See {@link #localCounters()}. */
-    private int[] localCounters;
+    private SlotCounters localCounters;
     /**
      * {@link #facelet}'s first ids for the prefix this context generates under, resolved on first use, or
      * {@link #NOT_CACHED} once resolved to a Facelet holding none for that prefix. See {@link #localIds(String)}.
      */
     private String[] localIds;
     private final Map<Integer, Integer> prefixes;
+    /**
+     * Counts, per row of an iteration, the ids of the tags it applies and the prefixes of the contexts it creates, shared
+     * across the whole context chain. A tag which decides at build time what it applies counts as an iteration of one
+     * row.
+     */
+    private final IterationIds iterationIds;
     private String prefix;
+    /**
+     * The {@link IterationIds#currentRow() row} {@link #prefix} was counted in. The prefix tells this context apart
+     * within that row, so an id this context generates in that row carries no count or path of its own.
+     */
+    private long prefixRow = IterationIds.NO_ROW_ID;
+    /**
+     * Whether {@link #prefixRow} and the rows enclosing it are all first rows, whose ids are worth caching: they belong
+     * to the structure of the view, where every later row belongs to the data it iterates.
+     */
+    private boolean prefixInFirstRows;
     private final StringBuilder uniqueIdBuilder = new StringBuilder(30);
     /**
      * The {@link IdMapper} in effect for this build, or {@code null} when ids are not aliased. {@link DefaultFacelet}
@@ -101,12 +117,21 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
         ids = ctx.ids;
         idCounters = ctx.idCounters;
         prefixes = ctx.prefixes;
+        iterationIds = ctx.iterationIds;
         varMapper = ctx.varMapper;
         faceletHierarchy = new ArrayList<>(ctx.faceletHierarchy.size() + 1);
         faceletHierarchy.addAll(ctx.faceletHierarchy);
         faceletHierarchy.add(facelet);
         this.facelet = facelet;
         idMapper = ctx.idMapper;
+        Integer hash = hierarchyHash();
+        if (iterationIds.isIterating()) {
+            prefix = iterationPrefix(hash);
+            prefixRow = iterationIds.currentRow();
+            prefixInFirstRows = iterationIds.isInFirstRows();
+        } else {
+            prefix = plainPrefix(hash);
+        }
         faces.getAttributes().put(FaceletContext.FACELET_CONTEXT_KEY, this);
     }
 
@@ -115,6 +140,7 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
         ids = new HashMap<>();
         idCounters = new IdentityHashMap<>();
         prefixes = new HashMap<>();
+        iterationIds = new IterationIds();
         clients = new ArrayList<>(5);
         this.faces = faces;
         faceletHierarchy = new ArrayList<>(1);
@@ -236,6 +262,15 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
 
         ensurePrefix();
 
+        if (iterationIds.isIterating()) {
+            int count = iterationIds.count(base);
+            int repeat = iterationIds.repeat();
+            if (isPrefixRow()) {
+                return buildUniqueId(base, 0, "", repeat);
+            }
+            return buildUniqueId(base, count, iterationIds.path(), repeat);
+        }
+
         Integer cnt = ids.get(base);
         if (cnt == null) {
             ids.put(base, 0);
@@ -274,33 +309,48 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
         String prefix = ensurePrefix();
 
         boolean local = owner == facelet;
-        int[] counters = local ? localCounters() : counters((DefaultFacelet) owner);
+        SlotCounters slotCounters = local ? localCounters() : counters((DefaultFacelet) owner);
+        int[] counts = slotCounters.counts(slot, ((DefaultFacelet) owner).getIdSlotCount());
 
-        if (slot >= counters.length) {
-            counters = grow((DefaultFacelet) owner, counters);
+        int count;
+        String path = "";
+        int repeat = 0;
+        boolean inFirstRows = true;
+
+        if (iterationIds.isIterating()) {
+            int rowCount = iterationIds.count((DefaultFacelet) owner, counts.length, slot);
+            repeat = iterationIds.repeat();
+            if (isPrefixRow()) {
+                count = 0;
+                inFirstRows = prefixInFirstRows;
+            } else {
+                count = rowCount;
+                path = iterationIds.path();
+                inFirstRows = iterationIds.isInFirstRows();
+            }
+        } else {
+            count = counts[slot]++;
         }
 
-        int count = counters[slot]++;
-
-        // Only a tag's first id within a build is worth caching, and only for the Facelet this context applies, whose
-        // ids this context holds on a field. Anything else is built.
-        if (count > 0 || !local) {
-            return buildUniqueId(base, count);
+        // Only a tag's first id within a build is worth caching, only in first rows, and only for the Facelet this
+        // context applies, whose ids this context holds on a field. Anything else is built.
+        if (count > 0 || repeat > 0 || !local || !inFirstRows) {
+            return buildUniqueId(base, count, path, repeat);
         }
 
-        return firstUniqueId(base, slot, prefix);
+        return firstUniqueId(base, slot, prefix, path);
     }
 
     /**
-     * Returns the id {@code base} generates the first time it is applied under {@code prefix}, from the Facelet being
-     * applied when it caches one and by building it otherwise. Taking the prefix as an argument rather than reading the
-     * field keeps this callable only once the prefix exists, which is what selects the right cache entry.
+     * Returns the id {@code base} generates the first time it is applied under {@code prefix} in the iteration of
+     * {@code path}, from the Facelet being applied when it caches one for that path, and by building and caching it
+     * otherwise. The prefix must be settled, as it selects the cache entry.
      */
-    private String firstUniqueId(String base, int slot, String prefix) {
+    private String firstUniqueId(String base, int slot, String prefix, String path) {
         String[] ids = localIds(prefix);
 
         if (ids == NOT_CACHED) {
-            return buildUniqueId(base, 0);
+            return buildUniqueId(base, 0, path, 0);
         }
 
         if (slot >= ids.length) {
@@ -310,8 +360,8 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
 
         String id = ids[slot];
 
-        if (id == null) {
-            id = buildUniqueId(base, 0);
+        if (id == null || !isFirstUniqueId(id, prefix, base, path)) {
+            id = buildUniqueId(base, 0, path, 0);
             ids[slot] = id;
         }
 
@@ -319,8 +369,17 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
     }
 
     /**
-     * Returns the Facelet being applied's first ids for {@code prefix}, holding onto it so that the common case -- a
-     * tag generating its first id in its own Facelet -- costs an array index rather than a map lookup per component.
+     * Whether {@code id}, cached for {@code base} under {@code prefix}, is the one built for {@code path}. A first id
+     * is {@code prefix_base} followed by the path it was built for, so its length and its end tell its path, and
+     * checking one string keeps the check atomic under concurrent builds sharing the cache.
+     */
+    private static boolean isFirstUniqueId(String id, String prefix, String base, String path) {
+        return id.length() == prefix.length() + 1 + base.length() + path.length() && id.endsWith(path);
+    }
+
+    /**
+     * Returns the Facelet being applied's first ids for {@code prefix}, holding onto them so that the common case -- a
+     * tag generating its first id in its own Facelet -- costs an array index per component.
      */
     private String[] localIds(String prefix) {
         if (localIds == null) {
@@ -331,31 +390,42 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
     }
 
     /**
-     * Returns the counter array of the Facelet this context is applying, holding onto it so that the common case --
-     * a tag counting ids in its own Facelet -- costs an array index rather than a map lookup per component.
+     * Returns the {@link SlotCounters} of the Facelet this context is applying, holding onto them so that the common
+     * case -- a tag counting ids in its own Facelet -- costs an array index per component.
      */
-    private int[] localCounters() {
+    private SlotCounters localCounters() {
         if (localCounters == null) {
             localCounters = counters(facelet);
         }
         return localCounters;
     }
 
-    private int[] counters(DefaultFacelet owner) {
-        return idCounters.computeIfAbsent(owner, f -> new int[f.getIdSlotCount()]);
+    private SlotCounters counters(DefaultFacelet owner) {
+        return idCounters.computeIfAbsent(owner, f -> new SlotCounters(f.getIdSlotCount()));
     }
 
     /**
-     * Resizes {@code owner}'s counter array to its current slot count, for when it handed out more slots since the
-     * array was sized -- a Facelet applied for the first time reserves its slots as its tags are first applied.
+     * The per-slot counters of one Facelet in one build, held once for every context of the build which applies that
+     * Facelet, so that a context which grows them grows them for every other one too.
      */
-    private int[] grow(DefaultFacelet owner, int[] counters) {
-        int[] grown = Arrays.copyOf(counters, owner.getIdSlotCount());
-        idCounters.put(owner, grown);
-        if (owner == facelet) {
-            localCounters = grown;
+    private static final class SlotCounters {
+
+        private int[] counts;
+
+        private SlotCounters(int slotCount) {
+            counts = new int[slotCount];
         }
-        return grown;
+
+        /**
+         * Returns the counts, first resized to the given slot count when they do not cover {@code slot} -- a Facelet
+         * applied for the first time reserves its slots as its tags are first applied.
+         */
+        private int[] counts(int slot, int slotCount) {
+            if (slot >= counts.length) {
+                counts = Arrays.copyOf(counts, slotCount);
+            }
+            return counts;
+        }
     }
 
     /**
@@ -365,37 +435,100 @@ final class DefaultFaceletContext extends FaceletContextImplBase {
      */
     private String ensurePrefix() {
         if (prefix == null) {
-            StringBuilder builder = new StringBuilder(faceletHierarchy.size() * 30);
-            for (int i = 0; i < faceletHierarchy.size(); i++) {
-                DefaultFacelet facelet = (DefaultFacelet) faceletHierarchy.get(i);
-                builder.append(facelet.getAlias());
-            }
-            Integer prefixInt = builder.toString().hashCode();
-
-            Integer cnt = prefixes.get(prefixInt);
-            if (cnt == null) {
-                prefixes.put(prefixInt, 0);
-                prefix = prefixInt.toString();
-            } else {
-                int i = cnt.intValue() + 1;
-                prefixes.put(prefixInt, i);
-                prefix = prefixInt + "_" + i;
-            }
+            prefix = plainPrefix(hierarchyHash());
         }
 
         return prefix;
     }
 
+    /**
+     * The prefix of a context created outside an iteration, counted per application of its Facelet hierarchy.
+     */
+    private String plainPrefix(Integer hash) {
+        Integer last = prefixes.get(hash);
+        int count = last == null ? 0 : last + 1;
+        prefixes.put(hash, count);
+        return prefix(hash, count, "", 0);
+    }
+
+    private boolean isPrefixRow() {
+        return prefixRow == iterationIds.currentRow();
+    }
+
+    @Override
+    public String iterationKey(String tagId) {
+        return iterationIds.key(tagId);
+    }
+
+    @Override
+    public void startIteration(String key) {
+        iterationIds.start(key);
+    }
+
+    @Override
+    public void startIterationRow(int row) {
+        iterationIds.row(row);
+    }
+
+    @Override
+    public void stopIteration() {
+        iterationIds.stop();
+    }
+
+    /**
+     * The hash of the aliases of the Facelets this context applies, which the prefix of its ids is counted by.
+     */
+    private Integer hierarchyHash() {
+        StringBuilder builder = new StringBuilder(faceletHierarchy.size() * 30);
+        for (int i = 0; i < faceletHierarchy.size(); i++) {
+            DefaultFacelet facelet = (DefaultFacelet) faceletHierarchy.get(i);
+            builder.append(facelet.getAlias());
+        }
+        return builder.toString().hashCode();
+    }
+
+    /**
+     * The prefix of a context created inside an iteration, counted per row of the iteration when the context is
+     * created, so that it does not depend on where in the applied Facelet the first id is generated.
+     */
+    private String iterationPrefix(Integer hash) {
+        int count = iterationIds.countPrefix(hash);
+        return prefix(hash, count, iterationIds.path(), iterationIds.repeat());
+    }
+
+    private static String prefix(Integer hash, int count, String path, int repeat) {
+        StringBuilder builder = new StringBuilder();
+        builder.append(hash);
+        appendIterationSuffix(builder, count, path, repeat);
+        return builder.toString();
+    }
+
     private String buildUniqueId(String base, int count) {
+        return buildUniqueId(base, count, "", 0);
+    }
+
+    private String buildUniqueId(String base, int count, String path, int repeat) {
         uniqueIdBuilder.delete(0, uniqueIdBuilder.length());
         uniqueIdBuilder.append(prefix);
         uniqueIdBuilder.append("_");
         uniqueIdBuilder.append(base);
-        if (count > 0) {
-            uniqueIdBuilder.append("_");
-            uniqueIdBuilder.append(count);
-        }
+        appendIterationSuffix(uniqueIdBuilder, count, path, repeat);
         return uniqueIdBuilder.toString();
+    }
+
+    /**
+     * Appends {@code [_count][path][-repeat]}, the part of an id or prefix which tells its applications apart.
+     */
+    private static void appendIterationSuffix(StringBuilder builder, int count, String path, int repeat) {
+        if (count > 0) {
+            builder.append('_');
+            builder.append(count);
+        }
+        builder.append(path);
+        if (repeat > 0) {
+            builder.append('-');
+            builder.append(repeat);
+        }
     }
 
     /*

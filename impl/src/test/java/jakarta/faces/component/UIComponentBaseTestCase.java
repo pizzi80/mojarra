@@ -17,6 +17,7 @@
 package jakarta.faces.component;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,7 +37,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.sun.faces.facelets.component.UIRepeat;
+
 import jakarta.faces.FacesException;
+import jakarta.faces.component.html.HtmlOutputText;
 import jakarta.faces.context.FacesContext;
 import jakarta.faces.event.AbortProcessingException;
 import jakarta.faces.event.ComponentSystemEvent;
@@ -438,14 +442,14 @@ public class UIComponentBaseTestCase extends UIComponentTestCase {
         c.getAttributes().put("attr1", "value1");
         c.markInitialState();
         c.getAttributes().put("attr2", "value2");
-        assertEquals(Arrays.asList("attr1", "attr2"), c.getAttributes().get("jakarta.faces.component.UIComponentBase.attributesThatAreSet"));
+        assertEquals(Arrays.asList("attr1", "attr2"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
 
         Object state = c.saveState(facesContext);
         c = new ComponentTestImpl();
         c.pushComponentToEL(facesContext, c);
         c.restoreState(facesContext, state);
         c.popComponentFromEL(facesContext);
-        assertEquals(Arrays.asList("attr2"), c.getAttributes().get("jakarta.faces.component.UIComponentBase.attributesThatAreSet"));
+        assertEquals(Arrays.asList("attr2"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
     }
 
     /**
@@ -466,7 +470,7 @@ public class UIComponentBaseTestCase extends UIComponentTestCase {
         c.getAttributes().put("styleClass", "foo bar");
         c.markInitialState();
         c.setValueExpression("label", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
-        assertEquals(Arrays.asList("styleClass", "label"), c.getAttributes().get("jakarta.faces.component.UIComponentBase.attributesThatAreSet"));
+        assertEquals(Arrays.asList("styleClass", "label"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
 
         Object state = c.saveState(facesContext); // delta carries only [label]
 
@@ -478,7 +482,625 @@ public class UIComponentBaseTestCase extends UIComponentTestCase {
         c.restoreState(facesContext, state);
         c.popComponentFromEL(facesContext);
 
-        assertEquals(Arrays.asList("styleClass", "label"), c.getAttributes().get("jakarta.faces.component.UIComponentBase.attributesThatAreSet"));
+        assertEquals(Arrays.asList("styleClass", "label"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * The delta of an attribute set after the build carries the attribute only: the restore records it in the
+     * attributesThatAreSet list again.
+     */
+    @Test
+    public void testAttributeSetAfterBuildSavesNoAttributesThatAreSet() throws Exception {
+        HtmlOutputText c = new HtmlOutputText();
+        c.setValue("Hello");
+        c.markInitialState();
+        c.setStyleClass("changed");
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertFalse(Arrays.asList(delta).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(delta));
+
+        HtmlOutputText restored = new HtmlOutputText();
+        restored.setValue("Hello");
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals("changed", restored.getStyleClass());
+        assertEquals(Arrays.asList("styleClass"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * The delta of a non-property attribute put after the build carries the attribute map entry only: the restore
+     * records its name in the attributesThatAreSet list again, and the next delta does not carry the list either.
+     */
+    @Test
+    public void testNonPropertyAttributePutAfterBuildSavesNoAttributesThatAreSet() throws Exception {
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.getAttributes().put("foo", "bar");
+        assertEquals(Arrays.asList("foo"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertFalse(Arrays.asList(delta).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(delta));
+
+        UIOutput restored = new UIOutput();
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals("bar", restored.getAttributes().get("foo"));
+        assertEquals(Arrays.asList("foo"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        Object[] nextDelta = (Object[]) restored.getStateHelper().saveState(facesContext);
+        assertFalse(Arrays.asList(nextDelta).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(nextDelta));
+    }
+
+    /**
+     * Names put after the build in the attributes map are recorded in the attributesThatAreSet list again in the order in
+     * which they were put. Rendering emits the attributes in the order of the list, so the restored component must
+     * render them in the same order as before.
+     */
+    @Test
+    public void testNonPropertyAttributesPutAfterBuildAreRecordedInPutOrder() throws Exception {
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.getAttributes().put("zeta", "z");
+        c.getAttributes().put("alpha", "a");
+        c.getAttributes().put("mu", "m");
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertFalse(Arrays.asList(delta).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(delta));
+
+        UIOutput restored = new UIOutput();
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals(Arrays.asList("zeta", "alpha", "mu"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A name bound after the build, which has no attribute map entry, is restored in the attributesThatAreSet list before
+     * a non-property attribute put after it.
+     */
+    @Test
+    public void testNameBoundBeforeNonPropertyAttributePutAfterBuildKeepsItsPlace() throws Exception {
+        request.setAttribute("foo", "bar");
+
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.setValueExpression("label", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        c.getAttributes().put("foo", "bar");
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+
+        UIOutput restored = new UIOutput();
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals(Arrays.asList("label", "foo"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A name bound after the build, which has no attribute map entry, is restored in the attributesThatAreSet list after
+     * a non-property attribute put before it. The restore records the attributes map keys after the names which the
+     * delta carries, so the delta carries the list whole.
+     */
+    @Test
+    public void testNameBoundAfterNonPropertyAttributePutAfterBuildKeepsItsPlace() throws Exception {
+        request.setAttribute("foo", "bar");
+
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.getAttributes().put("foo", "bar");
+        c.setValueExpression("label", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+
+        UIOutput restored = new UIOutput();
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals(Arrays.asList("foo", "label"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A non-property attribute which is removed and put again after the build moves to the end of the
+     * attributesThatAreSet list, and is restored there.
+     */
+    @Test
+    public void testNonPropertyAttributeRemovedAndPutAgainAfterBuildIsRestoredAtTheEnd() throws Exception {
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.getAttributes().put("a", "1");
+        c.getAttributes().put("b", "2");
+        c.getAttributes().remove("a");
+        c.getAttributes().put("a", "3");
+        assertEquals(Arrays.asList("b", "a"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        UIOutput restored = restoreDelta(c, new UIOutput());
+        assertEquals(Arrays.asList("b", "a"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A non-property attribute of the build which is put again after the build keeps its place in the
+     * attributesThatAreSet list, before a non-property attribute put after the build.
+     */
+    @Test
+    public void testNonPropertyAttributeOfBuildPutAgainAfterBuildKeepsItsPlace() throws Exception {
+        UIOutput c = new UIOutput();
+        c.getAttributes().put("foo", "1");
+        c.markInitialState();
+        c.getAttributes().put("foo", "2");
+        c.getAttributes().put("bar", "3");
+
+        UIOutput rebuilt = new UIOutput();
+        rebuilt.getAttributes().put("foo", "1");
+        UIOutput restored = restoreDelta(c, rebuilt);
+        assertEquals("2", restored.getAttributes().get("foo"));
+        assertEquals(Arrays.asList("foo", "bar"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A non-property attribute whose name was removed from the attributesThatAreSet list by unbinding it, while its
+     * attribute map entry stayed, is not recorded in the list again on restore.
+     */
+    @Test
+    public void testNonPropertyAttributeUnboundAfterBuildIsNotRecordedAgain() throws Exception {
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.getAttributes().put("foo", "1");
+        c.getAttributes().put("bar", "2");
+        c.setValueExpression("foo", null);
+        assertEquals(Arrays.asList("bar"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        UIOutput restored = restoreDelta(c, new UIOutput());
+        assertEquals(Arrays.asList("bar"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * The only non-property attribute put after the build, whose name was removed from the attributesThatAreSet list by
+     * unbinding it while its attribute map entry stayed, is not recorded in the list on restore.
+     */
+    @Test
+    public void testOnlyNonPropertyAttributeUnboundAfterBuildIsNotRecordedAgain() throws Exception {
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.getAttributes().put("foo", "1");
+        c.setValueExpression("foo", null);
+
+        UIOutput restored = restoreDelta(c, new UIOutput());
+        assertEquals("1", restored.getAttributes().get("foo"));
+        List<?> setAttributes = (List<?>) restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET);
+        assertTrue(setAttributes == null || setAttributes.isEmpty(), String.valueOf(setAttributes));
+    }
+
+    /**
+     * A name bound after the build keeps its place in the attributesThatAreSet list on restore, also when an attribute
+     * map entry is put for it after another non-property attribute was put.
+     */
+    @Test
+    public void testNameBoundBeforeItsNonPropertyAttributeIsPutAfterBuildKeepsItsPlace() throws Exception {
+        request.setAttribute("foo", "bar");
+
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.setValueExpression("foo", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        c.getAttributes().put("bar", "1");
+        c.getAttributes().put("foo", "2");
+        assertEquals(Arrays.asList("foo", "bar"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        UIOutput restored = restoreDelta(c, new UIOutput());
+        assertEquals(Arrays.asList("foo", "bar"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A non-property attribute put after the build keeps its place in the attributesThatAreSet list on restore before a
+     * property set after it, whatever the iteration order of the saved delta.
+     */
+    @Test
+    public void testNonPropertyAttributePutBeforePropertyAfterBuildKeepsItsPlace() throws Exception {
+        HtmlOutputText c = new HtmlOutputText();
+        c.markInitialState();
+        c.getAttributes().put("aaa", "1");
+        c.setStyleClass("2");
+        assertEquals(Arrays.asList("aaa", "styleClass"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+        for (Object[] reordered : Arrays.asList(delta, reversed(delta))) {
+            HtmlOutputText restored = new HtmlOutputText();
+            restored.markInitialState();
+            restored.getStateHelper().restoreState(facesContext, reordered);
+            assertEquals(Arrays.asList("aaa", "styleClass"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET), Arrays.deepToString(reordered));
+        }
+    }
+
+    /**
+     * The delta of a non-property attribute put after the build, next to a property set after the build, carries the
+     * attributesThatAreSet list, as the restore records the property in natural order, which may differ from the order
+     * in which it was set.
+     */
+    @Test
+    public void testNonPropertyAttributePutNextToPropertyAfterBuildSavesAttributesThatAreSet() throws Exception {
+        HtmlOutputText c = new HtmlOutputText();
+        c.markInitialState();
+        c.getAttributes().put("aaa", "1");
+        c.getAttributes().put("styleClass", "2");
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertTrue(Arrays.asList(delta).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(delta));
+    }
+
+    /**
+     * A name bound after a restore, which recorded a non-property attribute put after the build, is restored after that
+     * attribute on the next restore too.
+     */
+    @Test
+    public void testNameBoundAfterRestoreOfNonPropertyAttributeKeepsItsPlace() throws Exception {
+        request.setAttribute("foo", "bar");
+
+        UIOutput c = new UIOutput();
+        c.markInitialState();
+        c.getAttributes().put("foo", "bar");
+
+        UIOutput restored = restoreDelta(c, new UIOutput());
+        restored.setValueExpression("label", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        assertEquals(Arrays.asList("foo", "label"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        UIOutput restoredAgain = restoreDelta(restored, new UIOutput());
+        assertEquals(Arrays.asList("foo", "label"), restoredAgain.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A delta which carries the whole attributesThatAreSet list next to an attributes map saved as {@link HashMap}
+     * restores the list in its saved order, whatever the iteration order of the map.
+     */
+    @Test
+    public void testDeltaWithWholeAttributesThatAreSetAndHashMapAttributesRestoresListOrder() throws Exception {
+        List<String> names = Arrays.asList("zeta", "alpha", "mu");
+        Map<String, Object> attributes = new HashMap<>();
+        for (String name : names) {
+            attributes.put(name, name);
+        }
+        Object[] delta = {
+            UIComponent.PropertyKeysPrivate.attributesThatAreSet, UIComponentBase.saveAttachedState(facesContext, new ArrayList<>(names), ArrayList.class, false),
+            UIComponent.PropertyKeys.attributes, UIComponentBase.saveAttachedState(facesContext, attributes, HashMap.class, false),
+            null
+        };
+
+        UIOutput restored = new UIOutput();
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals(names, restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * The delta of a non-property attribute put after the build of a non-standard component still carries its name in
+     * the attributesThatAreSet list, as only a standard component records it again on restore.
+     */
+    @Test
+    public void testNonPropertyAttributePutAfterBuildOfNonStandardComponentSavesAttributesThatAreSet() throws Exception {
+        UIRepeat c = new UIRepeat();
+        c.markInitialState();
+        c.getAttributes().put("foo", "bar");
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertTrue(Arrays.asList(delta).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(delta));
+
+        UIRepeat restored = new UIRepeat();
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals(Arrays.asList("foo"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * A delta which carries the name of a non-property attribute both as attributes map key and in the
+     * attributesThatAreSet list, as the delta of a non-standard component does, restores into a standard component with
+     * that name recorded once. A name recorded twice renders its HTML attribute twice.
+     */
+    @Test
+    public void testDeltaWithNonPropertyAttributeInAttributesThatAreSetRecordsItOnce() throws Exception {
+        UIRepeat saved = new UIRepeat();
+        saved.markInitialState();
+        saved.getAttributes().put("foo", "bar");
+        Object delta = saved.getStateHelper().saveState(facesContext);
+
+        UIOutput restored = new UIOutput();
+        restored.markInitialState();
+        restored.getStateHelper().restoreState(facesContext, delta);
+        assertEquals(Arrays.asList("foo"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * An attribute bound after the build, following another one set after the build, is recorded once in the
+     * attributesThatAreSet list, before and after a restore. A name recorded twice renders its HTML attribute twice.
+     */
+    @Test
+    public void testAttributeBoundAfterAttributeSetAfterBuildIsRecordedOnce() throws Exception {
+        request.setAttribute("foo", "bar");
+
+        HtmlOutputText c = new HtmlOutputText();
+        c.setValue("Hello");
+        c.markInitialState();
+        c.setStyleClass("changed");
+        c.setValueExpression("title", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        assertEquals(Arrays.asList("styleClass", "title"), c.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+
+        Object state = c.saveState(facesContext);
+
+        HtmlOutputText restored = new HtmlOutputText();
+        restored.setValue("Hello");
+        restored.markInitialState();
+        restored.pushComponentToEL(facesContext, restored);
+        restored.restoreState(facesContext, state);
+        restored.popComponentFromEL(facesContext);
+        assertEquals(Arrays.asList("styleClass", "title"), restored.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET));
+    }
+
+    /**
+     * An attribute set and an attribute bound after the build, and both cleared again, are recorded neither in the
+     * attributesThatAreSet list nor in it after a restore.
+     */
+    @Test
+    public void testAttributesClearedAfterBuildAreNotRecorded() throws Exception {
+        request.setAttribute("foo", "bar");
+
+        HtmlOutputText c = new HtmlOutputText();
+        c.setValue("Hello");
+        c.markInitialState();
+        c.setStyleClass("changed");
+        c.setValueExpression("title", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        c.setStyleClass(null);
+        c.setValueExpression("title", null);
+        assertEquals(Collections.emptyList(), recordedAttributes(c));
+
+        Object state = c.saveState(facesContext);
+
+        HtmlOutputText restored = new HtmlOutputText();
+        restored.setValue("Hello");
+        restored.markInitialState();
+        restored.pushComponentToEL(facesContext, restored);
+        restored.restoreState(facesContext, state);
+        restored.popComponentFromEL(facesContext);
+        assertEquals(Collections.emptyList(), recordedAttributes(restored));
+    }
+
+    /**
+     * Only a standard component records each restored property in the attributesThatAreSet list again, so the list
+     * created after the build of any other component is part of its delta.
+     */
+    @Test
+    public void testAttributesThatAreSetOfNonStandardComponentIsSaved() throws Exception {
+        UIRepeat c = new UIRepeat();
+        c.markInitialState();
+        c.getAttributes().put(UIComponentBase.ATTRIBUTES_THAT_ARE_SET, new ArrayList<>(Arrays.asList("title")));
+
+        Object[] delta = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertNotNull(delta);
+        assertTrue(Arrays.asList(delta).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(delta));
+    }
+
+    /**
+     * The full state of a standard component, as saved for a component whose initial state is not marked, carries no
+     * attributesThatAreSet list when the restore rebuilds it exactly from the restored properties.
+     */
+    @Test
+    public void testFullStateSavesNoAttributesThatAreSetWhichRestoreRebuilds() throws Exception {
+        facesContext.getViewRoot().markInitialState();
+        HtmlOutputText restored = restoreFullState(outputTextWithValueAndStyleClass());
+        assertEquals(Arrays.asList("styleClass", "value"), recordedAttributes(restored));
+
+        Object[] fullState = (Object[]) restored.getStateHelper().saveState(facesContext);
+        assertFalse(Arrays.asList(fullState).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(fullState));
+        assertEquals(Arrays.asList("styleClass", "value"), recordedAttributes(restoreFullState(restored)));
+    }
+
+    /**
+     * A full state describes the whole component, also when the component had no state helper when it was saved:
+     * restoring it leaves nothing of the current state helper, such as a local value set after the full state was saved.
+     */
+    @Test
+    public void testFullStateWithoutStateHelperClearsTheCurrentStateHelper() throws Exception {
+        UIInput input = new UIInput();
+        input.setId("input");
+        Object fullState = input.saveState(facesContext);
+        input.markInitialState();
+        input.setValue("typed");
+
+        input.clearInitialState();
+        input.restoreState(facesContext, fullState);
+
+        assertNull(input.getLocalValue());
+    }
+
+    /**
+     * A standard component restored from a full state without attributesThatAreSet list records its attributes in
+     * natural order, as the saved component did, so that it renders them in the same order.
+     */
+    @Test
+    public void testFullStateRestoresAttributesThatAreSetInNaturalOrder() throws Exception {
+        facesContext.getViewRoot().markInitialState();
+        HtmlOutputText c = new HtmlOutputText();
+        c.setDir("ltr");
+        c.setLang("nl");
+        c.setStyle("color: red");
+        c.setStyleClass("foo");
+        c.setTitle("bar");
+        List<?> recorded = Arrays.asList("dir", "lang", "style", "styleClass", "title");
+        assertEquals(recorded, recordedAttributes(c));
+
+        Object[] fullState = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertFalse(Arrays.asList(fullState).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(fullState));
+        assertEquals(recorded, recordedAttributes(restoreFullState(c)));
+    }
+
+    /**
+     * The full state of a standard component carries the attributesThatAreSet list when it records an attribute which
+     * the restore does not record from the restored properties, so that the restored component renders the same
+     * attributes in the same order.
+     */
+    @Test
+    public void testFullStateSavesAttributesThatAreSetWithBoundAttribute() throws Exception {
+        request.setAttribute("foo", "bar");
+
+        facesContext.getViewRoot().markInitialState();
+        HtmlOutputText c = new HtmlOutputText();
+        c.setValue("Hello");
+        c.setStyleClass("foo");
+        c.setValueExpression("dir", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        assertEquals(Arrays.asList("styleClass", "dir"), recordedAttributes(c));
+
+        Object[] fullState = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertTrue(Arrays.asList(fullState).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(fullState));
+        HtmlOutputText restored = restoreFullState(c);
+        assertEquals(Arrays.asList("styleClass", "dir", "value"), recordedAttributes(restored));
+        assertEquals(Arrays.asList("styleClass", "dir", "value"), recordedAttributes(restoreFullState(restored)));
+    }
+
+    /**
+     * The full state of a standard component carries the attributesThatAreSet list when it holds the names which the
+     * restore records, but not in natural order, so that the restored component renders them in the same order. An
+     * attribute bound to a value expression before its setter was called keeps the position of the binding.
+     */
+    @Test
+    public void testFullStateSavesAttributesThatAreSetOutOfNaturalOrder() throws Exception {
+        request.setAttribute("foo", "bar");
+        facesContext.getViewRoot().markInitialState();
+        HtmlOutputText c = new HtmlOutputText();
+        c.setStyleClass("foo");
+        c.setValueExpression("dir", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        c.setDir("rtl");
+        assertEquals(Arrays.asList("styleClass", "dir"), recordedAttributes(c));
+
+        Object[] fullState = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertTrue(Arrays.asList(fullState).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(fullState));
+        assertEquals(Arrays.asList("styleClass", "dir"), recordedAttributes(restoreFullState(c)));
+    }
+
+    /**
+     * The full state of a standard component carries the attributesThatAreSet list when a recorded attribute holds a
+     * transient state holder, which the restore restores as null and therefore does not record.
+     */
+    @Test
+    public void testFullStateSavesAttributesThatAreSetWithTransientStateHolder() throws Exception {
+        facesContext.getViewRoot().markInitialState();
+        HtmlOutputText c = new HtmlOutputText();
+        c.setTitle("foo");
+        UIOutput transientHolder = new UIOutput();
+        transientHolder.setTransient(true);
+        c.getStateHelper().put("title", transientHolder);
+
+        Object[] fullState = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertTrue(Arrays.asList(fullState).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(fullState));
+    }
+
+    /**
+     * Under full state saving, which leaves the initial state of the view root unmarked, the full state of a standard
+     * component carries the attributesThatAreSet list as is, without checking whether the restore rebuilds it.
+     */
+    @Test
+    public void testFullStateSavingSavesAttributesThatAreSet() throws Exception {
+        HtmlOutputText c = restoreFullState(outputTextWithValueAndStyleClass());
+
+        Object[] fullState = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertTrue(Arrays.asList(fullState).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(fullState));
+    }
+
+    /**
+     * A standard component restored from a full state onto the same component as rebuilt from the view, which recorded
+     * its attributes during the build already, records them in the saved order.
+     */
+    @Test
+    public void testFullStateRestoredOntoBuiltComponentKeepsAttributesThatAreSetOrder() throws Exception {
+        request.setAttribute("foo", "bar");
+        facesContext.getViewRoot().markInitialState();
+        HtmlOutputText c = builtOutputTextWithBoundTitle();
+        c.clearInitialState();
+        c.setDir("ltr");
+        assertEquals(Arrays.asList("dir", "styleClass", "title"), recordedAttributes(c));
+
+        Object state = c.saveState(facesContext);
+        HtmlOutputText rebuilt = builtOutputTextWithBoundTitle();
+        rebuilt.pushComponentToEL(facesContext, rebuilt);
+        rebuilt.restoreState(facesContext, state);
+        rebuilt.popComponentFromEL(facesContext);
+        assertEquals(Arrays.asList("dir", "styleClass", "title"), recordedAttributes(rebuilt));
+    }
+
+    /**
+     * A standard component restored from a full state without attributesThatAreSet list onto the same component as
+     * rebuilt from the view, whose build recorded its attributes out of natural order, records them in natural order,
+     * as the saved component did.
+     */
+    @Test
+    public void testFullStateWithoutAttributesThatAreSetRestoredOntoBuiltComponentRecordsNaturalOrder() throws Exception {
+        request.setAttribute("foo", "bar");
+        facesContext.getViewRoot().markInitialState();
+        HtmlOutputText c = builtOutputTextWithBoundDir();
+        c.clearInitialState();
+        c.setValueExpression("dir", null);
+        c.setDir("rtl");
+        assertEquals(Arrays.asList("dir", "lang"), recordedAttributes(c));
+
+        Object[] fullState = (Object[]) c.getStateHelper().saveState(facesContext);
+        assertFalse(Arrays.asList(fullState).contains(UIComponent.PropertyKeysPrivate.attributesThatAreSet), Arrays.deepToString(fullState));
+
+        Object state = c.saveState(facesContext);
+        HtmlOutputText rebuilt = builtOutputTextWithBoundDir();
+        rebuilt.pushComponentToEL(facesContext, rebuilt);
+        rebuilt.restoreState(facesContext, state);
+        rebuilt.popComponentFromEL(facesContext);
+        assertEquals(Arrays.asList("dir", "lang"), recordedAttributes(rebuilt));
+    }
+
+    private HtmlOutputText builtOutputTextWithBoundDir() {
+        HtmlOutputText component = new HtmlOutputText();
+        component.setLang("nl");
+        component.setValueExpression("dir", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        component.markInitialState();
+        return component;
+    }
+
+    private HtmlOutputText builtOutputTextWithBoundTitle() {
+        HtmlOutputText component = new HtmlOutputText();
+        component.setStyleClass("foo");
+        component.setValueExpression("title", application.getExpressionFactory().createValueExpression(facesContext.getELContext(), "#{foo}", String.class));
+        component.markInitialState();
+        return component;
+    }
+
+    private static HtmlOutputText outputTextWithValueAndStyleClass() {
+        HtmlOutputText component = new HtmlOutputText();
+        component.setValue("Hello");
+        component.setStyleClass("foo");
+        return component;
+    }
+
+    private HtmlOutputText restoreFullState(HtmlOutputText component) {
+        Object state = component.saveState(facesContext);
+        HtmlOutputText restored = new HtmlOutputText();
+        restored.pushComponentToEL(facesContext, restored);
+        restored.restoreState(facesContext, state);
+        restored.popComponentFromEL(facesContext);
+        return restored;
+    }
+
+    /**
+     * The given saved state with its key/value pairs in reverse order, as another iteration order of the saved map gives.
+     */
+    private static Object[] reversed(Object[] savedState) {
+        int length = (savedState.length - 1) / 2;
+        Object[] reversed = new Object[savedState.length];
+        for (int i = 0; i < length; i++) {
+            reversed[i * 2] = savedState[(length - 1 - i) * 2];
+            reversed[i * 2 + 1] = savedState[(length - 1 - i) * 2 + 1];
+        }
+        reversed[savedState.length - 1] = savedState[savedState.length - 1];
+        return reversed;
+    }
+
+    private UIOutput restoreDelta(UIOutput saved, UIOutput rebuilt) {
+        Object delta = saved.getStateHelper().saveState(facesContext);
+        rebuilt.markInitialState();
+        rebuilt.getStateHelper().restoreState(facesContext, delta);
+        return rebuilt;
+    }
+
+    private static List<?> recordedAttributes(UIComponent component) {
+        List<?> attributesThatAreSet = (List<?>) component.getAttributes().get(UIComponentBase.ATTRIBUTES_THAT_ARE_SET);
+        return attributesThatAreSet == null ? Collections.emptyList() : attributesThatAreSet;
     }
 
     @Test

@@ -61,10 +61,12 @@ import jakarta.faces.application.Resource;
 import jakarta.faces.application.ResourceHandler;
 import jakarta.faces.component.ActionSource;
 import jakarta.faces.component.Doctype;
+import jakarta.faces.component.TransientStateHelper;
 import jakarta.faces.component.UIComponent;
 import jakarta.faces.component.UIComponentBase;
 import jakarta.faces.component.UIForm;
 import jakarta.faces.component.UIOutput;
+import jakarta.faces.component.UISelectItems;
 import jakarta.faces.component.UIViewRoot;
 import jakarta.faces.component.behavior.AjaxBehavior;
 import jakarta.faces.component.behavior.ClientBehavior;
@@ -94,6 +96,11 @@ public class RenderKitUtils {
      * The prefix to append to certain attributes when rendering <code>XHTML Transitional</code> content.
      */
     private static final String XHTML_ATTR_PREFIX = "xml:";
+
+    /**
+     * Digits in a JavaScript Unicode escape sequence.
+     */
+    private static final int UNICODE_ESCAPE_DIGITS = 4;
 
     /**
      * <p>
@@ -163,6 +170,8 @@ public class RenderKitUtils {
     private static final String PENDING_BEHAVIOR_EVENT_LISTENERS_KEY = UIComponentBase.class.getName() + ".pendingBehaviorEventListeners";
 
     private static final String BEHAVIOR_EVENT_ATTRIBUTE_PREFIX = "on";
+
+    private static final String COMBINED_PASS_THROUGH_ATTRIBUTES = RenderKitUtils.class.getName() + ".combinedPassThroughAttributes";
 
     protected static final Logger LOGGER = FacesLogger.RENDERKIT.getLogger();
 
@@ -296,6 +305,50 @@ public class RenderKitUtils {
 
         return new SelectItemsIterator<>(context, component);
 
+    }
+
+    /**
+     * Returns the <code>var</code> of the given component when it is a <code>UISelectItems</code> with pass-through
+     * attributes, else <code>null</code>.
+     *
+     * @param component the component which produced the current select item.
+     * @return the <code>var</code> under which the pass-through attributes of the component refer to the current
+     * element of its value, or <code>null</code>.
+     */
+    public static String getPassThroughVar(UIComponent component) {
+        if (component instanceof UISelectItems && component.getPassThroughAttributes(false) != null) {
+            return (String) component.getAttributes().get("var");
+        }
+
+        return null;
+    }
+
+    /**
+     * Keeps the given pass-through attributes in the transient state of the given component, so that the elements
+     * started with the component carry them in place of its own, until this method is called with <code>null</code>.
+     *
+     * @param component the component whose elements carry the given pass-through attributes.
+     * @param passThroughAttributes the pass-through attributes, or <code>null</code> to remove them.
+     */
+    public static void setCombinedPassThroughAttributes(UIComponent component, Map<String, Object> passThroughAttributes) {
+        TransientStateHelper transientState = component.getTransientStateHelper(passThroughAttributes != null);
+
+        if (transientState != null) {
+            transientState.putTransient(COMBINED_PASS_THROUGH_ATTRIBUTES, passThroughAttributes);
+        }
+    }
+
+    /**
+     * Returns the pass-through attributes which the elements started with the given component carry in place of its
+     * own, as set by {@link #setCombinedPassThroughAttributes(UIComponent, Map)}.
+     *
+     * @param component the component whose elements are started.
+     * @return the combined pass-through attributes, or <code>null</code> when there are none.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> getCombinedPassThroughAttributes(UIComponent component) {
+        TransientStateHelper transientState = component.getTransientStateHelper(false);
+        return transientState != null ? (Map<String, Object>) transientState.getTransient(COMBINED_PASS_THROUGH_ATTRIBUTES) : null;
     }
 
     /**
@@ -1526,8 +1579,7 @@ public class RenderKitUtils {
         }
     }
 
-    // Append a script to the chain, escaping any single quotes, since
-    // our script content is itself nested within single quotes.
+    // Append a script to the chain, escaping any special characters.
     public static void appendQuotedValue(StringBuilder builder, String script) {
 
         builder.append("'");
@@ -1535,16 +1587,31 @@ public class RenderKitUtils {
         int length = script.length();
 
         for (int i = 0; i < length; i++) {
-            char c = script.charAt(i);
-
-            if (c == '\'' || c == '\\') {
-                builder.append('\\');
-            }
-
-            builder.append(c);
+            appendQuotedChar(builder, script.charAt(i));
         }
 
         builder.append("'");
+    }
+
+    private static void appendQuotedChar(StringBuilder builder, char c) {
+        if (c == '\'' || c == '\\') {
+            builder.append('\\').append(c);
+        } else if (c < ' ' || c == '<' || c == '>' || c == '&' || c == '\u2028' || c == '\u2029') {
+            appendUnicodeEscape(builder, c);
+        } else {
+            builder.append(c);
+        }
+    }
+
+    private static void appendUnicodeEscape(StringBuilder builder, char c) {
+        String hex = Integer.toHexString(c);
+        builder.append("\\u");
+
+        for (int i = hex.length(); i < UNICODE_ESCAPE_DIGITS; i++) {
+            builder.append('0');
+        }
+
+        builder.append(hex);
     }
 
     // Appends one or more behavior scripts a faces.util.chain() call
