@@ -536,6 +536,8 @@ public class WebConfiguration {
             }
         }
 
+        associate.setAvailableResourceLibraryContracts(foundContracts);
+
         if (foundContracts.isEmpty()) {
             return;
         }

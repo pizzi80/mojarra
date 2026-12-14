@@ -214,16 +214,14 @@ public class AjaxBehaviorRenderer extends ClientBehaviorRenderer {
         if (sourceId == null) {
             ajaxCommand.append("this");
         } else {
-            ajaxCommand.append("'");
-            ajaxCommand.append(sourceId);
-            ajaxCommand.append("'");
+            RenderKitUtils.appendQuotedValue(ajaxCommand, sourceId);
         }
 
         ajaxCommand.append(",");
         ajaxCommand.append(commandScript == null ? "event" : "null");
-        ajaxCommand.append(",'");
-        ajaxCommand.append(eventName);
-        ajaxCommand.append("',");
+        ajaxCommand.append(",");
+        RenderKitUtils.appendQuotedValue(ajaxCommand, eventName);
+        ajaxCommand.append(",");
 
         appendIds(behaviorContext.getFacesContext(), component, ajaxBehavior, ajaxCommand, execute);
         ajaxCommand.append(",");
@@ -335,7 +333,7 @@ public class AjaxBehaviorRenderer extends ClientBehaviorRenderer {
             }
 
             if (clientResolvableExpression) {
-                builder.append(expression);
+                RenderKitUtils.appendEscapedValue(builder, expression);
             } else {
                 if (searchExpressionContext == null) {
                     searchExpressionContext = SearchExpressionContext.createSearchExpressionContext(facesContext, component, EXPRESSION_HINTS, null);
@@ -359,7 +357,7 @@ public class AjaxBehaviorRenderer extends ClientBehaviorRenderer {
                         resolvedClientId = getResolvedId(facesContext, component, expression, separatorChar);
                     }
                 }
-                builder.append(resolvedClientId);
+                RenderKitUtils.appendEscapedValue(builder, resolvedClientId);
             }
         }
         builder.append("'");

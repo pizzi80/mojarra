@@ -582,7 +582,7 @@ public class PartialViewContextImpl extends PartialViewContext {
     private PartialResponseWriter createPartialResponseWriter() {
 
         ExternalContext extContext = ctx.getExternalContext();
-        String encoding = extContext.getRequestCharacterEncoding();
+        String encoding = getSupportedResponseEncoding();
         extContext.setResponseCharacterEncoding(encoding);
         ResponseWriter responseWriter = null;
         Writer out = null;
@@ -610,6 +610,10 @@ public class PartialViewContextImpl extends PartialViewContext {
             return new PartialResponseWriter(responseWriter);
         }
 
+    }
+
+    private String getSupportedResponseEncoding() {
+        return HtmlUtils.getSupportedEncoding(Util.getResponseEncoding(ctx));
     }
 
     private void cleanupAfterView() {
@@ -700,7 +704,7 @@ public class PartialViewContextImpl extends PartialViewContext {
             }
             else {
                 extCtx.setResponseContentType(RIConstants.TEXT_XML_CONTENT_TYPE);
-                extCtx.setResponseCharacterEncoding(extCtx.getRequestCharacterEncoding());
+                extCtx.setResponseCharacterEncoding(ctx.getSupportedResponseEncoding());
                 extCtx.setResponseBufferSize(extCtx.getResponseBufferSize());
             }
         }
