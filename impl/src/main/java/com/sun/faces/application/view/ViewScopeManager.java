@@ -18,7 +18,7 @@ package com.sun.faces.application.view;
 
 import static com.sun.faces.config.WebConfiguration.BooleanWebContextInitParameter.EnableDistributable;
 import static com.sun.faces.config.WebConfiguration.WebContextInitParameter.NumberOfActiveViewMaps;
-import static com.sun.faces.context.SessionMap.getMutex;
+import static com.sun.faces.util.Util.calculateMapCapacity;
 import static jakarta.faces.application.FacesMessage.SEVERITY_WARN;
 import static java.util.logging.Level.FINEST;
 import static java.util.logging.Level.WARNING;
@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
@@ -37,7 +38,6 @@ import java.util.logging.Logger;
 
 import com.sun.faces.application.ApplicationAssociate;
 import com.sun.faces.config.WebConfiguration;
-import com.sun.faces.util.ConcurrentLruMap;
 
 import jakarta.faces.application.FacesMessage;
 import jakarta.faces.application.ProjectStage;
@@ -72,6 +72,12 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
      * Stores the constants to keep track of the active view maps.
      */
     public static final String ACTIVE_VIEW_MAPS = "com.sun.faces.application.view.activeViewMaps";
+
+    /**
+     * Stores the constant for the maximum active view map size: when set as session attribute, it overrides
+     * {@code com.sun.faces.numberOfActiveViewMaps} for that session (see Issue6087IT).
+     */
+    public static final String ACTIVE_VIEW_MAPS_SIZE = "com.sun.faces.application.view.activeViewMapsSize";
 
     /**
      * Stores the view map.
@@ -288,13 +294,16 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
 
             if (session != null) {
                 final Map<String, Object> sessionMap = context.getExternalContext().getSessionMap();
-                final ConcurrentLruMap<String,Object> viewMaps = getOrInitActiveViewMaps(session, sessionMap, maxNumberOfActiveViewMaps);
+                // the session may override the configured max number of active view maps (read only, never stored:
+                // a stored copy of the configured value would survive a redeploy with a different value)
+                final int maxNumberOfViewMaps = getActiveViewMapsSize(sessionMap, maxNumberOfActiveViewMaps);
+                final Map<String,Object> viewMaps = getOrInitActiveViewMaps(sessionMap, maxNumberOfViewMaps);
 
                 synchronized (viewMaps) {
 
                     // while, not if: a session restored after lowering numberOfActiveViewMaps may exceed the limit by more than one
                     // !isEmpty(): guards against iterator().next() on an empty map when the limit is <= 0
-                    while (!viewMaps.isEmpty() && viewMaps.size() >= maxNumberOfActiveViewMaps) {
+                    while (!viewMaps.isEmpty() && viewMaps.size() >= maxNumberOfViewMaps) {
                         evictEldestViewMap(context, viewMaps);
                     }
 
@@ -381,6 +390,7 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
 
             activeViewMaps.clear();
             session.removeAttribute(ACTIVE_VIEW_MAPS);
+            session.removeAttribute(ACTIVE_VIEW_MAPS_SIZE);
         }
 
         session.removeAttribute(VIEW_MAP_USAGES);
@@ -637,19 +647,25 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
 
     // ------------------------------------------------------------------------- UTILS
 
+    /**
+     * @return the max number of active view maps of the session: the {@link #ACTIVE_VIEW_MAPS_SIZE} session attribute
+     * when present, otherwise the configured value
+     */
+    private static int getActiveViewMapsSize(Map<String,Object> sessionMap, int configuredSize) {
+        final Object size = sessionMap.get(ACTIVE_VIEW_MAPS_SIZE);
+        return size instanceof Integer sessionSize ? sessionSize : configuredSize;
+    }
+
+    /**
+     * The active view maps must not evict by themselves (no LRUMap): every eviction must go through
+     * {@link #evictEldestViewMap(FacesContext, Map)} so that the @ViewScoped beans are destroyed, also when the max size
+     * of the session changes after the map was created (issue 6087).
+     */
     @SuppressWarnings("unchecked")
-    private static ConcurrentLruMap<String,Object> getOrInitActiveViewMaps(Object session, Map<String,Object> sessionMap, int maxCapacity) {
-        ConcurrentLruMap<String,Object> viewMaps = (ConcurrentLruMap<String,Object>) sessionMap.get(ACTIVE_VIEW_MAPS);
-        if (viewMaps == null) {
-            synchronized (getMutex(session)) {
-                viewMaps = (ConcurrentLruMap<String, Object>) sessionMap.get(ACTIVE_VIEW_MAPS);
-                if (viewMaps == null) {
-                    viewMaps = new ConcurrentLruMap<>(maxCapacity);
-                    sessionMap.put(ACTIVE_VIEW_MAPS, viewMaps);
-                }
-            }
-        }
-        return viewMaps;
+    private static Map<String,Object> getOrInitActiveViewMaps(Map<String,Object> sessionMap, int initialSize) {
+        // atomic: SessionMap.computeIfAbsent locks on the session mutex
+        return (Map<String,Object>) sessionMap.computeIfAbsent(ACTIVE_VIEW_MAPS,
+                key -> Collections.synchronizedMap(new LinkedHashMap<String,Object>(calculateMapCapacity(initialSize + 1), 0.75f, true)));
     }
 
     /**

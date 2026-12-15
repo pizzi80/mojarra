@@ -23,7 +23,6 @@ import static com.sun.faces.config.WebConfiguration.BooleanWebContextInitParamet
 import static com.sun.faces.config.WebConfiguration.WebContextInitParameter.NumberOfLogicalViews;
 import static com.sun.faces.config.WebConfiguration.WebContextInitParameter.NumberOfViews;
 import static com.sun.faces.context.SessionMap.getMutex;
-import static com.sun.faces.renderkit.ClientSideStateHelper.STATELESS;
 import static com.sun.faces.renderkit.RenderKitUtils.PredefinedPostbackParameter.VIEW_STATE_PARAM;
 import static com.sun.faces.util.Util.notNull;
 import static java.util.logging.Level.FINE;
@@ -39,6 +38,7 @@ import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.security.SecureRandom;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -53,8 +53,8 @@ import jakarta.faces.context.ResponseWriter;
 
 import com.sun.faces.config.WebConfiguration;
 import com.sun.faces.config.WebConfiguration.WebContextInitParameter;
-import com.sun.faces.util.ConcurrentLruMap;
 import com.sun.faces.util.FacesLogger;
+import com.sun.faces.util.LRUMap;
 import com.sun.faces.util.RequestStateManager;
 import com.sun.faces.util.TypedCollections;
 import com.sun.faces.util.Util;
@@ -105,8 +105,8 @@ public class ServerSideStateHelper extends StateHelper {
      * Construct a new <code>ServerSideStateHelper</code> instance.
      */
     public ServerSideStateHelper() {
-        numberOfLogicalViews = getIntegerConfigValue(webConfig, NumberOfLogicalViews);
-        numberOfViews = getIntegerConfigValue(webConfig, NumberOfViews);
+        numberOfLogicalViews = getIntegerConfigValue(NumberOfLogicalViews);
+        numberOfViews = getIntegerConfigValue(NumberOfViews);
         generateUniqueStateIds = webConfig.isOptionEnabled(GenerateUniqueServerStateIds);
         if (generateUniqueStateIds) {
             // Construct secure RNG.
@@ -141,25 +141,22 @@ public class ServerSideStateHelper extends StateHelper {
     public void writeState(FacesContext ctx, Object state, StringBuilder stateCapture) throws IOException {
         notNull("context", ctx);
 
-        final String id;
+        String id;
 
-        final UIViewRoot viewRoot = ctx.getViewRoot();
+        UIViewRoot viewRoot = ctx.getViewRoot();
 
         if (!viewRoot.isTransient()) {
             if (!ctx.getAttributes().containsKey("com.sun.faces.ViewStateValue")) {
                 notNull("state", state);
+                Object[] stateToWrite = (Object[]) state;
+                ExternalContext externalContext = ctx.getExternalContext();
+                Object sessionObj = externalContext.getSession(true);
+                Map<String, Object> sessionMap = externalContext.getSessionMap();
 
-                final Object[] stateToWrite = (Object[]) state;
-                final ExternalContext externalContext = ctx.getExternalContext();
-                final Object sessionObj = externalContext.getSession(true);
-                final Map<String, Object> sessionMap = externalContext.getSessionMap();
-                final Object lock = getMutex(sessionObj);
-
-                synchronized (lock) {
-
+                synchronized (getMutex(sessionObj)) {
                     Map<String, Map> logicalMap = TypedCollections.dynamicallyCastMap((Map) sessionMap.get(LOGICAL_VIEW_MAP), String.class, Map.class);
                     if (logicalMap == null) {
-                        logicalMap = new ConcurrentLruMap<>(numberOfLogicalViews);
+                        logicalMap = Collections.synchronizedMap(new LRUMap<String, Map>(numberOfLogicalViews));
                         sessionMap.put(LOGICAL_VIEW_MAP, logicalMap);
                     }
 
@@ -181,7 +178,7 @@ public class ServerSideStateHelper extends StateHelper {
                     }
                     Map<String, Object[]> actualMap = TypedCollections.dynamicallyCastMap(logicalMap.get(idInLogicalMap), String.class, Object[].class);
                     if (actualMap == null) {
-                        actualMap = new ConcurrentLruMap<>(numberOfViews);
+                        actualMap = Collections.synchronizedMap(new LRUMap<>(numberOfViews));
                         logicalMap.put(idInLogicalMap, actualMap);
                     }
 
@@ -193,19 +190,16 @@ public class ServerSideStateHelper extends StateHelper {
                     sessionMap.put(LOGICAL_VIEW_MAP, logicalMap);
                     ctx.getAttributes().put("com.sun.faces.ViewStateValue", id);
                 }
-            }
-            else {
+            } else {
                 id = (String) ctx.getAttributes().get("com.sun.faces.ViewStateValue");
             }
-        }
-        else {
+        } else {
             id = STATELESS;
         }
 
         if (stateCapture != null) {
             stateCapture.append(id);
-        }
-        else {
+        } else {
             ResponseWriter writer = ctx.getResponseWriter();
 
             writer.startElement("input", null);
@@ -265,6 +259,7 @@ public class ServerSideStateHelper extends StateHelper {
             return null;
         }
 
+        // noinspection SynchronizationOnLocalVariableOrMethodParameter
         synchronized (getMutex(sessionObj)) {
             Map logicalMap = (Map) externalCtx.getSessionMap().get(LOGICAL_VIEW_MAP);
             if (logicalMap != null) {
@@ -293,8 +288,10 @@ public class ServerSideStateHelper extends StateHelper {
                     }
                 }
             }
-            return null;
         }
+
+        return null;
+
     }
 
     // --------------------------------------------------------- Private Methods
@@ -307,6 +304,34 @@ public class ServerSideStateHelper extends StateHelper {
     }
 
     // ------------------------------------------------------- Protected Methods
+
+    /**
+     * <p>
+     * Utility method for obtaining the <code>Integer</code> based configuration values used to change the behavior of the
+     * <code>ServerSideStateHelper</code>.
+     *
+     * @param param the parameter to parse
+     * @return the Integer representation of the parameter value
+     */
+    protected Integer getIntegerConfigValue(WebContextInitParameter param) {
+        String noOfViewsStr = webConfig.getOptionValue(param);
+        Integer value = null;
+        try {
+            value = Integer.valueOf(noOfViewsStr);
+        } catch (NumberFormatException nfe) {
+            String defaultValue = param.getDefaultValue();
+            if (LOGGER.isLoggable(WARNING)) {
+                LOGGER.log(WARNING, "faces.state.server.cannot.parse.int.option", new Object[] { param.getQualifiedName(), defaultValue });
+            }
+            try {
+                value = Integer.valueOf(defaultValue);
+            } catch (NumberFormatException ne) {
+                LOGGER.log(FINEST, "Unable to convert number", ne);
+            }
+        }
+
+        return value;
+    }
 
     /**
      * @param state the object returned from <code>UIView.processSaveState</code>
@@ -385,34 +410,4 @@ public class ServerSideStateHelper extends StateHelper {
     private String createRandomId() {
         return Long.valueOf(random.nextLong()).toString();
     }
-
-    // ---------------------------------------------------------------------------------- Utility Methods
-
-    /**
-     * <p>
-     * Utility method for obtaining the <code>Integer</code> based configuration values used to change the behavior of the
-     * <code>ServerSideStateHelper</code>.
-     *
-     * @param param the parameter to parse
-     * @return the Integer representation of the parameter value
-     */
-    private static int getIntegerConfigValue(WebConfiguration webConfig, WebContextInitParameter param) {
-        final String optionValue = webConfig.getOptionValue(param);
-        int value;
-        try {
-            value = Integer.parseInt(optionValue);
-        }
-        catch (NumberFormatException nfe) {
-            final String defaultValue = param.getDefaultValue();
-            if (LOGGER.isLoggable(WARNING)) {
-                LOGGER.log(WARNING, "faces.state.server.cannot.parse.int.option", new Object[] { param.getQualifiedName(), defaultValue });
-            }
-            // At this point if the conversion fails
-            // it's a Faces internal error that must be fixed
-            value = Integer.parseInt(defaultValue);
-        }
-
-        return value;
-    }
-
 }
