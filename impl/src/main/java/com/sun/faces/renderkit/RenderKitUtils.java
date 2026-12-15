@@ -1927,9 +1927,12 @@ public class RenderKitUtils {
     }
 
     public static void addEventListener(FacesContext context, UIComponent component, String clientId, String domEventName, String function) throws IOException {
-        StringBuilder script = new StringBuilder("mojarra.ael(");
-        appendQuotedValue(script, clientId != null ? clientId : component.getClientId(context));
-        script.append(",");
+        final String id = clientId != null ? clientId : component.getClientId(context);
+        // fixed parts ("mojarra.ael(", quotes, commas, "function(event){", "})") = 36 chars, + a little room for escaping
+        final StringBuilder script = new StringBuilder(40 + id.length() + domEventName.length() + function.length());
+        script.append("mojarra.ael(");
+        appendQuotedValue(script, id);
+        script.append(',');
         appendQuotedValue(script, domEventName);
         script.append(",function(event){").append(function).append("})");
         
