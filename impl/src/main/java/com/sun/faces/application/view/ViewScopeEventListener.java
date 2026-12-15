@@ -17,7 +17,6 @@
 package com.sun.faces.application.view;
 
 import jakarta.faces.component.UIViewRoot;
-import jakarta.faces.context.FacesContext;
 import jakarta.faces.event.AbortProcessingException;
 import jakarta.faces.event.SystemEvent;
 import jakarta.faces.event.ViewMapListener;
@@ -40,12 +39,12 @@ public class ViewScopeEventListener implements ViewMapListener {
     /**
      * Handle the system event.
      *
-     * @param se the system event.
+     * @param event the system event.
      * @throws AbortProcessingException when processing needs to be aborted.
      */
     @Override
-    public void processEvent(SystemEvent se) throws AbortProcessingException {
-        ViewScopeManager.getInstance(FacesContext.getCurrentInstance()).processEvent(se);
+    public void processEvent(SystemEvent event) throws AbortProcessingException {
+        ViewScopeManager.getInstance(event.getFacesContext()).processEvent(event);   // the event already carries its FacesContext
     }
 
     /**
