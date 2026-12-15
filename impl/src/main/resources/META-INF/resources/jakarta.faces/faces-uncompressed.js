@@ -2038,9 +2038,10 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 
                 // check the "execute" ids to see if any include an input of type "file"
                 context.includesInputFile = false;
+                let ids = options.execute.split(SPACE);
 
                 // if @all -> execute only this form
-                const ids = contains(options.execute, "@all") ? [ context.formId ] : options.execute.split(SPACE);
+                if ( ids.includes("@all") ) ids = [ context.formId ];
 
                 if (ids) {
                     for ( const id of ids ) {
@@ -2343,7 +2344,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 // per 14.4.1 of the 2.0 specification.  We're doing it here
                 // *before* any errors or events are propagated because the
                 // DOM element may be removed after the update has been processed.
-                context.sourceid = getElemById(context.sourceid)
+                context.sourceid = getElemById(context.sourceid);
 
                 const xml = request.responseXML;
                 if (xml === null) {
