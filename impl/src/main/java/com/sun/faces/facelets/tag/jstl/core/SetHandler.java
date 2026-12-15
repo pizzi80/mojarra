@@ -50,13 +50,9 @@ import jakarta.faces.view.facelets.TextHandler;
 public class SetHandler extends TagHandlerImpl {
 
     private final TagAttribute var;
-
     private final TagAttribute value;
-
     private final TagAttribute target;
-
     private final TagAttribute property;
-
     private final TagAttribute scope;
 
     public SetHandler(TagConfig config) {
@@ -66,7 +62,6 @@ public class SetHandler extends TagHandlerImpl {
         target = getAttribute("target");
         property = getAttribute("property");
         scope = getAttribute("scope");
-
     }
 
     @Override
@@ -76,9 +71,9 @@ public class SetHandler extends TagHandlerImpl {
         boolean bodyHasExpressions = false;
         boolean bodyReproducible = true;
 
-        Iterator iter = TagHandlerImpl.findNextByType(nextHandler, TextHandler.class);
+        Iterator<TextHandler> iter = TagHandlerImpl.findNextByType(nextHandler, TextHandler.class);
         while (iter.hasNext()) {
-            TextHandler text = (TextHandler) iter.next();
+            TextHandler text = iter.next();
 
             if (text instanceof AbstractUIHandler) {
                 ELText bound = ((AbstractUIHandler) text).getELText().apply(ctx.getExpressionFactory(), ctx);
@@ -93,11 +88,11 @@ public class SetHandler extends TagHandlerImpl {
         String bodyValue = evaluate(body, ctx);
 
         // true if either a value in body or value attr
-        boolean valSet = !bodyValue.isEmpty() || value != null && value.getValue().length() > 0;
+        boolean valSet = !bodyValue.isEmpty() || value != null && !value.getValue().isEmpty();
 
         // Apply precedence algorithm for attributes. The JstlCoreTLV doesn't
         // seem to enforce much in the way of this, so I edburns needs to check
-        // with an authority on the matter, probabyl Kin-Man Chung
+        // with an authority on the matter, probably Kin-Man Chung
 
         ValueExpression veObj;
 
@@ -116,19 +111,15 @@ public class SetHandler extends TagHandlerImpl {
 
         // Otherwise, if var is set, ignore the other attributes
         if (var != null) {
-            String scopeStr, varStr = var.getValue(ctx);
+            String varStr = var.getValue(ctx);
 
             // If scope is set, check for validity
-            if (null != scope) {
-                if (0 == scope.getValue().length()) {
+            if (scope != null) {
+                if (scope.getValue().isEmpty()) {
                     throw new TagException(tag, "zero length scope attribute set");
                 }
+                String scopeStr = scope.getValue(ctx); // getValue(ctx) already returns the literal value when isLiteral()
 
-                if (scope.isLiteral()) {
-                    scopeStr = scope.getValue();
-                } else {
-                    scopeStr = scope.getValue(ctx);
-                }
                 if (scopeStr.equals("page")) {
                     throw new TagException(tag, "page scope does not exist in Faces, consider using view scope instead.");
                 }
@@ -169,12 +160,7 @@ public class SetHandler extends TagHandlerImpl {
                 throw new TagException(tag, "value of target attribute must be an expression");
             }
             // Get the value of property
-            String propertyStr = null;
-            if (property.isLiteral()) {
-                propertyStr = property.getValue();
-            } else {
-                propertyStr = property.getValue(ctx);
-            }
+            String propertyStr = property.getValue(ctx);   // getValue(ctx) already returns the literal value when isLiteral()
             ValueExpression targetVe = target.getValueExpression(ctx, Object.class);
             Object targetValue = targetVe.getValue(ctx);
             Object propertyValue = veObj.getValue(ctx);

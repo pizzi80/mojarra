@@ -206,7 +206,7 @@ public abstract class TagHandlerImpl extends TagHandler {
     }
 
     @SuppressWarnings("unchecked")
-    private static <T extends FaceletHandler> Iterator<T> findNextByType(FaceletHandler nextHandler, Class<T> type) {
+    public static <T extends FaceletHandler> Iterator<T> findNextByType(FaceletHandler nextHandler, Class<T> type) {
         List<FaceletHandler> found = new ArrayList<>();
         if (type.isAssignableFrom(nextHandler.getClass())) {
             found.add(nextHandler);
