@@ -18,10 +18,10 @@
 package com.sun.faces.application.view;
 
 import static com.sun.faces.application.view.ViewScopeManager.VIEW_MAP_ID;
+import static com.sun.faces.cdi.CdiUtils.getBeanName;
 import static com.sun.faces.cdi.CdiUtils.getBeanReference;
-import static com.sun.faces.context.SessionMap.getMutex;
+import static com.sun.faces.cdi.CdiUtils.getDefaultBeanName;
 import static com.sun.faces.util.Util.getCdiBeanManager;
-import static java.util.Locale.ROOT;
 import static java.util.logging.Level.FINEST;
 
 import java.util.Map;
@@ -31,12 +31,12 @@ import java.util.logging.Logger;
 
 import jakarta.enterprise.context.spi.Contextual;
 import jakarta.enterprise.context.spi.CreationalContext;
+import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.enterprise.inject.spi.PassivationCapable;
 import jakarta.faces.component.UIViewRoot;
 import jakarta.faces.context.ExternalContext;
 import jakarta.faces.context.FacesContext;
-import jakarta.inject.Named;
 import jakarta.servlet.http.HttpSession;
 import jakarta.servlet.http.HttpSessionEvent;
 
@@ -131,7 +131,7 @@ public class ViewScopeContextManager {
         T contextualInstance = contextual.create(creational);
 
         if (contextualInstance != null) {
-            String name = getBeanName(contextualInstance);
+            String name = contextual instanceof Bean<?> bean ? getBeanName(bean) : getDefaultBeanName(contextualInstance.getClass());   // the Bean metadata is immune to the subclasses which Weld generates
             facesContext.getViewRoot().getViewMap(true).put(name, contextualInstance);
             String passivationCapableId = ((PassivationCapable) contextual).getId();
 
@@ -230,25 +230,24 @@ public class ViewScopeContextManager {
     /**
      * Get the context map.
      *
-     * @param facesContext the Faces context.
+     * @param context the Faces context.
      * @param create flag to indicate if we are creating the context map.
      * @return the context map.
      */
-    private Map<String, ViewScopeContextObject> getContextMap(FacesContext facesContext, boolean create) {
-        Map<String, ViewScopeContextObject> result = null;
-
+    private Map<String, ViewScopeContextObject> getContextMap(FacesContext context, boolean create) {
+        final ExternalContext externalContext = context.getExternalContext();
+        ConcurrentMap<String, ViewScopeContextObject> result = null;
         try {
-            final ExternalContext externalContext = facesContext.getExternalContext();
             final Object session = externalContext.getSession(create);
 
             if (session != null) {
                 final Map<String, Object> sessionMap = externalContext.getSessionMap();
 
                 // get (or create) the global ViewScope Map
-                final Map<Object, ConcurrentMap<String, ViewScopeContextObject>> activeViewScopeContexts = getViewScopeContextMap(sessionMap, session, create);
+                final Map<Object, ConcurrentMap<String, ViewScopeContextObject>> activeViewScopeContexts = getViewScopeContextMap(sessionMap, create);
 
                 // get / create the ViewScope for the current View
-                final String viewMapId = (String) facesContext.getViewRoot().getTransientStateHelper().getTransient(VIEW_MAP_ID);
+                final String viewMapId = (String) context.getViewRoot().getTransientStateHelper().getTransient(VIEW_MAP_ID);
 
                 if (activeViewScopeContexts != null && viewMapId != null && create) {
                     synchronized (activeViewScopeContexts) {
@@ -272,17 +271,10 @@ public class ViewScopeContextManager {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<Object, ConcurrentMap<String, ViewScopeContextObject>> getViewScopeContextMap(Map<String, Object> sessionMap, Object session, boolean create) {
-        var activeViewContextMap = sessionMap.get(ACTIVE_VIEW_CONTEXTS);
-        if (activeViewContextMap == null && create) {
-            synchronized (getMutex(session)) {
-                activeViewContextMap = sessionMap.get(ACTIVE_VIEW_CONTEXTS);
-                if (activeViewContextMap == null) {
-                    activeViewContextMap = new ConcurrentHashMap<>();
-                    sessionMap.put(ACTIVE_VIEW_CONTEXTS, activeViewContextMap);
-                }
-            }
-        }
+    private static Map<Object, ConcurrentMap<String, ViewScopeContextObject>> getViewScopeContextMap(Map<String, Object> sessionMap, boolean create) {
+        final Object activeViewContextMap = create
+                ? sessionMap.computeIfAbsent(ACTIVE_VIEW_CONTEXTS, key -> new ConcurrentHashMap<>())   // atomic: SessionMap.computeIfAbsent does the double check under the session mutex
+                : sessionMap.get(ACTIVE_VIEW_CONTEXTS);
         return (Map<Object, ConcurrentMap<String, ViewScopeContextObject>>) activeViewContextMap;
     }
 
@@ -300,8 +292,8 @@ public class ViewScopeContextManager {
         if (externalContext != null) {
             Map<String, Object> sessionMap = externalContext.getSessionMap();
             @SuppressWarnings("unchecked")
-            Map<Object, Map<String, ViewScopeContextObject>> activeViewScopeContexts =
-                    (Map<Object, Map<String, ViewScopeContextObject>>) sessionMap.get(ACTIVE_VIEW_CONTEXTS);
+            Map<Object, ConcurrentMap<String, ViewScopeContextObject>> activeViewScopeContexts =
+                    (Map<Object, ConcurrentMap<String, ViewScopeContextObject>>) sessionMap.get(ACTIVE_VIEW_CONTEXTS);
 
             if (activeViewScopeContexts != null && viewMapId != null) {
                 result = activeViewScopeContexts.remove(viewMapId);
@@ -322,35 +314,12 @@ public class ViewScopeContextManager {
      * @param sessionMap the session map.
      * @param activeViewScopeContexts the active view scope contexts.
      */
-    private void markChangedForReplication(Map<String, Object> sessionMap, Map<Object, Map<String, ViewScopeContextObject>> activeViewScopeContexts) {
+    private void markChangedForReplication(Map<String, Object> sessionMap, Map<Object, ConcurrentMap<String, ViewScopeContextObject>> activeViewScopeContexts) {
         if (distributable) {
             sessionMap.put(ACTIVE_VIEW_CONTEXTS, activeViewScopeContexts);
         }
     }
 
-    /**
-     * Get the name of the bean for the given object.
-     * todo: move to {@link com.sun.faces.cdi.CdiUtils}
-     *
-     * @param instance the object.
-     * @return the name.
-     */
-    private static String getBeanName(Object instance) {
-        final String name;
-
-        // @Named("beanName") annotation
-        Named named = instance.getClass().getAnnotation(Named.class);
-        if (named != null && named.value() != null && !named.value().isBlank()) {
-            name = named.value();
-        }
-        // Class name un-capitalized
-        else {
-            String className = instance.getClass().getSimpleName();
-            name = Character.toLowerCase(className.charAt(0)) + className.substring(1);
-        }
-
-        return name;
-    }
 
     /**
      * Called when a session destroyed.
