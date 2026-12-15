@@ -106,9 +106,10 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
 
     /**
      * Constructor.
+     *
+     * @param context the Faces context of the request which creates the manager, see {@link #getInstance(FacesContext)}.
      */
-    public ViewScopeManager() {
-        final FacesContext context = FacesContext.getCurrentInstance();
+    public ViewScopeManager(FacesContext context) {
         final WebConfiguration config = WebConfiguration.getInstance(context.getExternalContext());
         distributable = config.isOptionEnabled(EnableDistributable);
         contextManager = new ViewScopeContextManager(context, distributable);
@@ -223,8 +224,6 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
         return contextManager;
     }
 
-    private static final Object VIEW_SCOPE_MANAGER_LOCK = new Object();
-
     /**
      * Get our instance.
      *
@@ -232,18 +231,8 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
      * @return our instance.
      */
     public static ViewScopeManager getInstance(FacesContext facesContext) {
-        final Map<String, Object> appMap = facesContext.getExternalContext().getApplicationMap();
-        ViewScopeManager viewScopeManager = (ViewScopeManager) appMap.get(VIEW_SCOPE_MANAGER);
-        if (viewScopeManager == null) {
-            synchronized (VIEW_SCOPE_MANAGER_LOCK) {
-                viewScopeManager = (ViewScopeManager) appMap.get(VIEW_SCOPE_MANAGER);
-                if (viewScopeManager == null) {
-                    viewScopeManager = new ViewScopeManager();
-                    appMap.put(VIEW_SCOPE_MANAGER, viewScopeManager);
-                }
-            }
-        }
-        return viewScopeManager;
+        // atomic: ApplicationMap.computeIfAbsent does the double check under the ServletContext lock
+        return (ViewScopeManager) facesContext.getExternalContext().getApplicationMap().computeIfAbsent(VIEW_SCOPE_MANAGER, key -> new ViewScopeManager(facesContext));
     }
 
     /**

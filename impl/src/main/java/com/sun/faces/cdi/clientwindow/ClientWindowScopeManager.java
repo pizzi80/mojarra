@@ -18,7 +18,6 @@ package com.sun.faces.cdi.clientwindow;
 
 import static java.util.logging.Level.FINEST;
 
-import java.util.Map;
 import java.util.logging.Logger;
 
 import jakarta.faces.context.FacesContext;
@@ -66,11 +65,8 @@ public class ClientWindowScopeManager implements HttpSessionListener {
      * @return our instance
      */
     public static ClientWindowScopeManager getInstance(FacesContext facesContext) {
-        Map<String, Object> applicationMap = facesContext.getExternalContext().getApplicationMap();
-        if (!applicationMap.containsKey(CLIENT_WINDOW_SCOPE_MANAGER)) {
-            applicationMap.put(CLIENT_WINDOW_SCOPE_MANAGER, new ClientWindowScopeManager());
-        }
-        return (ClientWindowScopeManager) applicationMap.get(CLIENT_WINDOW_SCOPE_MANAGER);
+        // atomic: ApplicationMap.computeIfAbsent does the double check under the ServletContext lock
+        return (ClientWindowScopeManager) facesContext.getExternalContext().getApplicationMap().computeIfAbsent(CLIENT_WINDOW_SCOPE_MANAGER, key -> new ClientWindowScopeManager());
     }
 
     /**
