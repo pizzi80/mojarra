@@ -57,29 +57,14 @@ public class ActionListenerImpl implements ActionListener {
         final UIComponent source = event.getComponent();
         final MethodExpression expression = ((ActionSource) source).getActionExpression();
 
-        try {
-            // compute the navigation outcome
-            final String outcome = getNavigationOutcome(context, expression);
+        // compute the navigation outcome
+        final String outcome = getNavigationOutcome(context, expression);
 
-            // invoke navigation
-            invokeNavigationHandling(context, source, expression, outcome);
+        // invoke navigation
+        invokeNavigationHandling(context, source, expression, outcome);
 
-            // Trigger a switch to Render Response if needed
-            context.renderResponse();
-        }
-        // If view is expired we'll have an IllegalStateException
-        catch (IllegalStateException expired) {
-            try {
-                LOGGER.info("IllegaleStateException during event phase " + event.getPhaseId()
-                        + " on view " + context.getViewRoot().getId() + " transient? " + context.getViewRoot().isTransient()
-                        + " on component " + source.getId() + "/" + source.getClientId()
-                        + " for expression " + expression.getExpressionString());
-            } catch (Exception logException) {
-                LOGGER.info("Exception during debug logging for IllegalStateException for event "+event+ " " + event.getComponent());
-            }
-            // todo: throw a ViewExpiredException because it's probably expired?
-            // throw new ViewExpiredException();
-        }
+        // Trigger a switch to Render Response if needed
+        context.renderResponse();
     }
 
     // Utils -----------------------------------------------------------------------------------
