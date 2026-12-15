@@ -155,7 +155,7 @@ public abstract class NavigationCaseBuilder {
      *
      */
 
-    public abstract static class RedirectBuilder {
+    public abstract class RedirectBuilder {
 
         /**
          * <p class="changed_added_2_2">
