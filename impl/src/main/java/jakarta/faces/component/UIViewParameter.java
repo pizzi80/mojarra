@@ -17,6 +17,7 @@
 package jakarta.faces.component;
 
 import java.io.IOException;
+import java.util.Iterator;
 
 import com.sun.faces.RIConstants;
 
@@ -278,8 +279,9 @@ public class UIViewParameter extends UIInput {
             return false;
         }
         boolean result = false;
-        for (Validator validator : validators.getAttachedObjects()) {
-            if (validator instanceof RequiredValidator) {
+        Iterator<Validator> iter = validators.iterator();
+        while (iter.hasNext()) {
+            if (iter.next() instanceof RequiredValidator) {
                 // See JAVASERVERFACES-2526. Note that we can assume
                 // that at this point the validator is not disabled,
                 // so the mere existence of the validator implies it is

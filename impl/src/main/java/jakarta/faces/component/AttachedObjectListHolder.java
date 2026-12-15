@@ -31,10 +31,11 @@ import jakarta.faces.context.FacesContext;
  * <code>Validator</code>s.
  * </p>
  */
+@SuppressWarnings({ "unchecked" })
 class AttachedObjectListHolder<T> implements PartialStateHolder {
 
     private boolean initialState;
-    private final List<T> attachedObjects = new ArrayList<>(2);
+    private List<T> attachedObjects = new ArrayList<>(2);
 
     // ------------------------------------- Methods from PartialStateHolder
 
@@ -42,9 +43,9 @@ class AttachedObjectListHolder<T> implements PartialStateHolder {
     public void markInitialState() {
 
         if (!attachedObjects.isEmpty()) {
-            for (T attachedObject : attachedObjects) {
-                if (attachedObject instanceof PartialStateHolder partialStateHolder) {
-                    partialStateHolder.markInitialState();
+            for (T t : attachedObjects) {
+                if (t instanceof PartialStateHolder) {
+                    ((PartialStateHolder) t).markInitialState();
                 }
             }
         }
@@ -61,9 +62,9 @@ class AttachedObjectListHolder<T> implements PartialStateHolder {
     public void clearInitialState() {
 
         if (!attachedObjects.isEmpty()) {
-            for (T attachedObject : attachedObjects) {
-                if (attachedObject instanceof PartialStateHolder partialStateHolder) {
-                    partialStateHolder.clearInitialState();
+            for (T t : attachedObjects) {
+                if (t instanceof PartialStateHolder) {
+                    ((PartialStateHolder) t).clearInitialState();
                 }
             }
         }
@@ -171,18 +172,6 @@ class AttachedObjectListHolder<T> implements PartialStateHolder {
     void remove(T attachedObject) {
         clearInitialState();
         attachedObjects.remove(attachedObject);
-    }
-
-    List<T> getAttachedObjects() {
-        return attachedObjects;
-    }
-
-    boolean isEmpty() {
-        return attachedObjects.isEmpty();
-    }
-
-    int size() {
-        return attachedObjects.size();
     }
 
     T[] asArray(Class<T> type) {
