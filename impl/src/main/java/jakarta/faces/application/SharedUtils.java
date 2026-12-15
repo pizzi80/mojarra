@@ -21,14 +21,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.sun.faces.util.Util;
-
 import jakarta.faces.context.FacesContext;
 
 public enum SharedUtils { ;
 
     public static final String EMPTY_STRING = "";
-    public static final String SPACE_STRING = " ";
 
     /**
      * @return the input string trimmed if not blank, null otherwise
@@ -88,9 +85,9 @@ public enum SharedUtils { ;
             Application app = context.getApplication();
             for (String val : values) {
                 if (val != null) {
-                    String value = val.trim();
+                    String value = val;
                     if (isExpression(val)) {
-                        value = app.evaluateExpressionGet(context, value, String.class);
+                        value = app.evaluateExpressionGet(context, val.trim(), String.class);
                     }
                     if (value != null) {
                         ret.add(value);
