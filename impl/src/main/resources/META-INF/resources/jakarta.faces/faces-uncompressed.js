@@ -880,6 +880,9 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
          */
         const doUpdate = function doUpdate(updateElement, context) {
 
+            let scripts = []; // temp holding value for array of script nodes
+            let newElement;
+
             const id = updateElement.getAttribute('id');
             const viewStateRegex = new RegExp(escapeRegExp(context.namingContainerPrefix + VIEW_STATE_PARAM + faces.separatorchar) + ".+$");
             const windowIdRegex = new RegExp(escapeRegExp(context.namingContainerPrefix + CLIENT_WINDOW_PARAM + faces.separatorchar) + ".+$");
