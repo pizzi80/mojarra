@@ -1,2 +1,5 @@
 jdk:
   - openjdk17
+install:
+  # only the parent pom and impl: the test modules bind the glassfish-pool-maven-plugin, which needs Maven 3.9 (JitPack's is older)
+  - mvn -B install -DskipTests -pl impl -am
