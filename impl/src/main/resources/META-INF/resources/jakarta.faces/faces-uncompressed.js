@@ -1907,8 +1907,8 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                     throw new Error("faces.ajax.request: source must be object or string");
                 }
 
-                // validate the element
-                if ( !element ) throw new Error("faces.ajax.request: source not set");
+                // validate the element: an id which is not in the document
+                if ( !element ) throw new Error("faces.ajax.request: source element not found: " + source);
 
                 // attempt to handle case of name unset
                 // this might be true in a badly written composite component
