@@ -28,6 +28,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -58,6 +59,7 @@ public class ClientWindowScopeContextManager {
     private final BeanManager beanManager;
     private final boolean distributable;
     private final int numberOfClientWindows;
+    private final Function<String, Object> clientWindowContextsFactory;    // held in a field: a capturing lambda would be allocated at every bean lookup
 
     public ClientWindowScopeContextManager() {
         FacesContext facesContext = FacesContext.getCurrentInstance();
@@ -65,6 +67,7 @@ public class ClientWindowScopeContextManager {
         WebConfiguration webConfiguration = WebConfiguration.getInstance(facesContext.getExternalContext());
         distributable = webConfiguration.isOptionEnabled(EnableDistributable);
         numberOfClientWindows = parseNumberOfClientWindows(webConfiguration);
+        clientWindowContextsFactory = key -> Collections.synchronizedMap(new LRUMap<String, Object>(numberOfClientWindows));
     }
 
     /**
@@ -168,7 +171,7 @@ public class ClientWindowScopeContextManager {
 
             if (session != null) {
                 Map<Object, Map<String, ClientWindowScopeContextObject>> clientWindowScopeContexts = (Map<Object, Map<String, ClientWindowScopeContextObject>>) (create
-                    ? sessionMap.computeIfAbsent(CLIENT_WINDOW_CONTEXTS, key -> Collections.synchronizedMap(new LRUMap<String, Object>(numberOfClientWindows)))   // atomic, and the local variable gets the map it just created
+                    ? sessionMap.computeIfAbsent(CLIENT_WINDOW_CONTEXTS, clientWindowContextsFactory)   // atomic, and the local variable gets the map it just created
                     : sessionMap.get(CLIENT_WINDOW_CONTEXTS));
                 String clientWindowId = getCurrentClientWindowId(facesContext);
 

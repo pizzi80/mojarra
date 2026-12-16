@@ -168,11 +168,8 @@ public class ViewMetadataImpl extends ViewMetadata {
                 var = type.substring(Math.max(innerClass, outerClass) + 1);
             }
 
-            Map<String, Object> applicationMap = context.getExternalContext().getApplicationMap();
-
-            if (!applicationMap.containsKey(type)) {
-                applicationMap.putIfAbsent(var, collectConstants(type));
-            }
+            // stored under var: the constants are collected only once (the old check looked for the type, which is never the key)
+            context.getExternalContext().getApplicationMap().computeIfAbsent(var, key -> collectConstants(type));
         }
     }
 
