@@ -176,22 +176,6 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         let delayHandler = null;
 
         /**
-         * Note by pizzi80:
-         * Replacing DOM element's innerHTML does not execute the (eventually) injected javascript.
-         * This is standard, and we don't need anymore to do this test.
-         * I'll leave this only as a placeholder to identify the places where
-         * it is used in the code.
-         * In the future a new and unique replace algorithm will replace all
-         * the actual code, and it will be possible to remove this and the function isAutoExec()
-         *
-         * Determine if loading scripts into the page executes the script.
-         * This is instead of doing a complicated browser detection algorithm.  Some do, some don't.
-         * @returns {boolean} does including a script in the dom execute it?
-         * @ignore
-         */
-        const isAutoExec = function isAutoExec() { return false; };
-
-        /**
          * Utility function that determines if a file control exists for the form.
          * @ignore
          */
@@ -347,27 +331,22 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         // --- HTML as String processing functions ----------------------------------------------------------------------------
 
         /**
-         * Check if a script is executable: its type is not specified or it is text/javascript.
+         * The executable scripts: those whose type is not specified (also when empty) or is text/javascript.
          * Scripts with other types (ld+json for example) are data and must be left in the html.
-         * @param script a script element
-         * @returns {boolean} true if the script is executable
          * @ignore
          */
-        const isExecutableScript = function isExecutableScript(script) {
-            const type = script.getAttribute("type");
-            return !type || type === "text/javascript";
-        };
+        const EXECUTABLE_SCRIPTS = "script:not([type]), script[type=''], script[type='text/javascript']";
 
         /**
-         * Remove all the executable scripts from an already parsed element,
+         * Remove all the executable scripts from already parsed markup,
          * preserving scripts whose type is set to something other than text/javascript.
          * Only script elements count: script markup within attribute values or text is not a script.
-         * @param root the parsed element
-         * @returns {Element[]} the removed script elements, in document order
+         * @param {ParentNode} root the parsed markup: an element, a document or a fragment
+         * @returns {NodeList} the removed script elements, in document order (a static list: removing them does not change it)
          * @ignore
          */
         const extractScripts = function extractScripts(root) {
-            const scripts = Array.from(root.getElementsByTagName("script")).filter(isExecutableScript);
+            const scripts = root.querySelectorAll(EXECUTABLE_SCRIPTS);
             for (const script of scripts) {
                 script.remove();
             }
@@ -375,16 +354,17 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         };
 
         /**
-         * Parse markup in a detached element of this document.
-         * Scripts parsed this way are not run, and stylesheets are not loaded.
-         * @param html the markup
-         * @returns {Element} the element holding the parsed markup
+         * Parse markup into an inert fragment, as the content of a template element.
+         * Scripts parsed this way are not run, stylesheets are not loaded, and the elements which are only valid inside
+         * a table (tr, td, tbody, ...) are parsed as they are, without having to enclose them in a table.
+         * @param {string} html the markup
+         * @returns {DocumentFragment} the parsed markup
          * @ignore
          */
-        const parseHTML = function parseHTML(html) {
-            const parserElement = document.createElement('div');
-            parserElement.innerHTML = html;
-            return parserElement;
+        const parseFragment = function parseFragment(html) {
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            return template.content;
         };
 
         /**
@@ -468,7 +448,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         /**
          * Add the stylesheets of an already parsed element to the head, skipping those already loaded.
          * Only link elements count: link markup within attribute values or text is not a stylesheet.
-         * @param root the parsed element
+         * @param {ParentNode} root the parsed markup: an element, a document or a fragment
          * @ignore
          */
         const runStylesheets = function runStylesheets(root) {
@@ -477,7 +457,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 
             let loadedStylesheetUrls = null;
 
-            for (const link of root.getElementsByTagName("link")) {
+            for (const link of root.querySelectorAll("link")) {
                 // skip links without href, or with a type other than text/css
                 const type = link.getAttribute("type");
                 const url = link.getAttribute("href");
@@ -504,32 +484,6 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                     head.appendChild(linkNode); // add it to end of the head (and don't remove it)
                 }
             }
-        };
-
-        /**
-         * Replace DOM element with a new tag name and supplied innerHTML
-         * @param element element to replace
-         * @param tempTagName new tag name to replace with
-         * @param src string new content for element
-         * @ignore
-         */
-        const elementReplaceStr = function elementReplaceStr(element, tempTagName, src) {
-            // Creating a head element isn't allowed in IE, and faulty in most browsers,
-            // so it is not allowed
-            if (element && element.nodeName && element.nodeName.toLowerCase() === "head")
-                throw new Error("Attempted to replace a head element - this is not allowed.");
-
-            const temp = document.createElement(tempTagName);
-            if (element.id) {
-                temp.id = element.id;
-            }
-
-            temp.innerHTML = src;
-            const scripts = isAutoExec() ? [] : extractScripts(temp);
-            cloneAttributes(temp, element);
-            replaceNode(temp, element);
-            runScripts(scripts);
-
         };
 
         // --- Faces xml errors ---------------------------------------------------------------------------
@@ -615,63 +569,6 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         };
 
         /**
-         * Deletes all children of a node
-         * @param {Node} node
-         * @ignore
-         */
-        const deleteChildren = function deleteChildren(node) {
-            if (node)
-                while (node.lastChild)
-                    node.lastChild.remove();
-        };
-
-        /**
-         * <p> Copies the childNodes of nodeFrom to nodeTo</p>
-         *
-         * @param  nodeFrom the Node to copy the childNodes from
-         * @param  nodeTo the Node to copy the childNodes to
-         * @ignore
-         */
-        const copyChildNodes = function copyChildNodes(nodeFrom, nodeTo) {
-
-            if ((!nodeFrom) || (!nodeTo)) {
-                throw "Both source and destination nodes must be provided";
-            }
-
-            deleteChildren(nodeTo);
-
-            // if within the same doc, just move, else copy and delete
-            if (nodeFrom.ownerDocument === nodeTo.ownerDocument) {
-                while (nodeFrom.firstChild)
-                    nodeTo.appendChild(nodeFrom.firstChild);
-
-            } else {
-                const ownerDoc = nodeTo.nodeType === Node.DOCUMENT_NODE ? nodeTo : nodeTo.ownerDocument;
-                const nodeFromChildNodes = nodeFrom.childNodes;
-
-                //if ( typeof(ownerDoc.importNode) !== UDEF ) {
-                    for ( const nodeFromChild of nodeFromChildNodes )
-                        nodeTo.appendChild(ownerDoc.importNode(nodeFromChild, true));
-
-                //} else {
-                //    for ( const nodeFromChild of nodeFromChildNodes )
-                //        nodeTo.appendChild(nodeFromChild.cloneNode(true));
-                //}
-
-            }
-        };
-
-        /**
-         * Replace one node with another.
-         * @param node node to replace
-         * @param newNode the new node that's replace the old one
-         * @ignore
-         */
-        const replaceNode = function replaceNode(newNode, node) {
-            node.replaceWith(newNode);
-        };
-
-        /**
          * @ignore
          */
         const propertyToAttribute = function propertyToAttribute(name) {
@@ -702,8 +599,6 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 
         // enumerate additional boolean input attributes
         const inputElementBooleanProperties = [ 'checked', 'disabled', 'readOnly' ];
-
-        const TABLE_INNER_TAGS = ['td', 'th', 'tr', 'tbody', 'thead', 'tfoot'];
 
         /**
          * copy all attributes from one element to another - except id
@@ -779,31 +674,6 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             }
         };
 
-        /**
-         * Replace an element from one document into another
-         * @param newElement new element to put in document
-         * @param origElement original element to replace
-         * @ignore
-         */
-        const elementReplace = function elementReplace(newElement, origElement) {
-
-            // copy source attributes to target node
-            try {
-                cloneAttributes(origElement, newElement);
-            } catch (ex) {
-                // if in dev mode, report an error, else try to limp onward
-                if (faces.getProjectStage() === "Development") {
-                    throw new Error("Error updating attributes");
-                }
-            }
-
-            // move source nodes to target node
-            copyChildNodes(newElement, origElement);
-
-            // delete source node
-            deleteNode(newElement);
-        };
-
         // --- Faces Ajax response DOM operation algorithms ----------------------------------------------------------------------------------------
 
         /**
@@ -871,6 +741,74 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         };
 
         /**
+         * Replace the content of the body with the given markup: the update of the whole view (@all, ajax navigation).
+         * The body element itself is kept; when the markup holds a body tag, its attributes are copied to it.
+         * @param {string} src the markup of the body, or of its content only
+         * @ignore
+         */
+        const updateBody = function updateBody(src) {
+            // document.body is not working as expected
+            const docBody = document.getElementsByTagName('body')[0];
+
+            // the markup holds the body tag: parse it as a whole document, which keeps the attributes of the body
+            // (not as innerHTML of an html element: HtmlUnit drops the head and body elements there)
+            if (/<body[\s>]/i.test(src)) {          // test the markup: the parsed fragment cannot tell, <template> drops <html>/<head>/<body> and DOMParser always makes a body
+                const newDocument = new DOMParser().parseFromString(src, "text/html");
+                runStylesheets(newDocument);
+                const scripts = extractScripts(newDocument);
+
+                // copy the attributes of the new body to the current one
+                try {
+                    cloneAttributes(docBody, newDocument.body);
+                } catch (ex) {
+                    // if in dev mode, report an error, else try to limp onward
+                    if (faces.getProjectStage() === "Development") {
+                        throw new Error("Error updating attributes");
+                    }
+                }
+
+                docBody.replaceChildren(...newDocument.body.childNodes); // the nodes are adopted into this document
+                runScripts(scripts);
+            }
+            // the markup holds only the content of the body
+            else {
+                const fragment = parseFragment(src);
+                const scripts = extractScripts(fragment);
+                docBody.replaceChildren(fragment);
+                runScripts(scripts);
+            }
+        };
+
+        /**
+         * Replace the given element with the given markup.
+         * @param {Element} element the element to replace
+         * @param {string} html the markup replacing it, already trimmed
+         * @ignore
+         */
+        const replaceElement = function replaceElement(element, html) {
+            // special case handling for 'input' elements
+            // in order to not lose focus when updating,
+            // input elements need to be updated in place.
+            if (element.nodeName.toLowerCase() === 'input') {
+                const newElement = parseFragment(html).firstElementChild;
+                if (newElement) {
+                    cloneAttributes(element, newElement);
+                }
+                return;
+            }
+
+            // no markup: leave the element as it is
+            if (html.length === 0) {
+                return;
+            }
+
+            const fragment = parseFragment(html);
+            const scripts = extractScripts(fragment);
+            element.replaceWith(fragment); // every top level node of the markup, also within a table
+            runScripts(scripts);
+        };
+
+        /**
          * Do update.
          * @param updateElement The update element of partial response.
          * @param context An object containing the request context, including the following properties:
@@ -879,9 +817,6 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
          * @ignore
          */
         const doUpdate = function doUpdate(updateElement, context) {
-
-            let scripts = []; // temp holding value for array of script nodes
-            let newElement;
 
             const id = updateElement.getAttribute('id');
             const viewStateRegex = new RegExp(escapeRegExp(context.namingContainerPrefix + VIEW_STATE_PARAM + faces.separatorchar) + ".+$");
@@ -896,17 +831,15 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             }
 
             // join the CDATA sections in the markup
-            let markup = EMPTY;
+            let src = EMPTY;
             for ( const updateElementChild of updateElement.childNodes ) {
-                markup += updateElementChild.nodeValue;
+                src += updateElementChild.nodeValue;
             }
-
-            const src = markup;
 
             if (id === "jakarta.faces.ViewHead") {
                 throw new Error("jakarta.faces.ViewHead not supported - browsers cannot reliably replace the head's contents");
             } else if (id === "jakarta.faces.Resource") {
-                const resources = parseHTML(src);
+                const resources = parseFragment(src);
                 runStylesheets(resources);
                 runScripts(extractScripts(resources));
             } else {
@@ -928,71 +861,14 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                     // because this is not necessarily correctly specified during the request.
                     context.render = "@all";
 
-                    // document.body is not working as expected
-                    const docBody = document.getElementsByTagName('body')[0];
-
-                    // replace body tag
-                    if (/< *body[^>]*>/i.test(src)) {
-                        const newHtml = document.createElement("html");
-                        newHtml.innerHTML = src;
-                        const newBody = newHtml.getElementsByTagName("body")[0];
-                        if (!newBody) {
-                            throw new Error("Can't find body tag in returned document.");
-                        }
-                        runStylesheets(newHtml);
-                        scripts = extractScripts(newHtml);
-                        elementReplace(newBody, docBody);
-                        runScripts(scripts);
-                    }
-                    // replace body contents with innerHTML - note, script handling happens within function
-                    else {
-                        elementReplaceStr(docBody, "body", src);
-                    }
+                    updateBody(src);
                 } else {
                     if (!element) {
                         throw new Error("During update: " + id + " not found");
                     }
 
-                    // Trim space padding before assigning to innerHTML
-                    const html = src.trim();
-                    let newElementContainer;
-
-                    const tag = element.nodeName.toLowerCase();
-                    const isTableInnerElement = TABLE_INNER_TAGS.includes(tag);
-
-                    if (isTableInnerElement) {
-                        // enclose new html inside a table
-                        newElementContainer = parseHTML('<table>' + html + '</table>');
-                        if (!isAutoExec()) {
-                            scripts = extractScripts(newElementContainer);
-                        }
-                        newElement = newElementContainer.firstChild;
-                        //some browsers will also create intermediary elements such as table>tbody>tr>td
-                        while ((null !== newElement) && (id !== newElement.id)) {
-                            newElement = newElement.firstChild;
-                        }
-
-                        replaceNode(newElement,element);
-                        runScripts(scripts);
-
-                    } else if (element.nodeName.toLowerCase() === 'input') {
-                        // special case handling for 'input' elements
-                        // in order to not lose focus when updating,
-                        // input elements need to be added in place.
-                        newElementContainer = parseHTML(html);
-                        newElement = newElementContainer.firstChild;
-
-                        cloneAttributes(element, newElement);
-                        deleteNode(newElementContainer);
-                    } else if (html.length > 0) {
-                        newElementContainer = parseHTML(html);
-                        if (!isAutoExec()) {
-                            scripts = extractScripts(newElementContainer);
-                        }
-                        replaceNode(newElementContainer.firstChild, element);
-                        deleteNode(newElementContainer);
-                        runScripts(scripts);
-                    }
+                    // Trim space padding before parsing
+                    replaceElement(element, src.trim());
                 }
             }
         };
@@ -1013,40 +889,24 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
          */
         const doInsert = function doInsert(element) {
 
-            let target = getElemById(element.firstChild.getAttribute('id'));
-            const parent = target.parentNode;
+            const target = getElemById(element.firstChild.getAttribute('id'));
             const html = element.firstChild.textContent;
 
-            // todo: check if is it possible to use the TABLE_ELEMENTS array and remove the RegExp
-            const tablePattern = new RegExp("<\\s*(td|th|tr|tbody|thead|tfoot)", "i");
-            const isInTable = tablePattern.test(html);
+            // parse the markup, also the table inner elements (tr, td, ...) without any enclosing table
+            const fragment = parseFragment(html);
+            const scripts = extractScripts(fragment);
 
-            const tempElement = parseHTML(isInTable ? '<table>' + html + '</table>' : html);
-            if (!isAutoExec())  {
-                // execute scripts
-                runScripts(extractScripts(tempElement));
-            }
-            let newElement;
-            if (isInTable)  {
-                newElement = tempElement.firstChild;
-                //some browsers will also create intermediary elements such as table>tbody>tr>td
-                //test for presence of id on the new element since we do not have it directly
-                while ((null !== newElement) && (EMPTY === newElement.id)) {
-                    newElement = newElement.firstChild;
+            // if only scripts were inserted there is nothing else to insert
+            if (fragment.hasChildNodes()) {
+                if (element.firstChild.nodeName === 'after') {
+                    target.after(fragment);
+                } else { // otherwise, this is a 'before' element
+                    target.before(fragment);
                 }
-            } else {
-                newElement = tempElement.firstChild;
             }
 
-            if (element.firstChild.nodeName === 'after') {
-                // Get the next in the list, to insert before
-                target = target.nextSibling;
-            }  // otherwise, this is a 'before' element
-            if (!!tempElement.innerHTML) { // check if only scripts were inserted - if so, do nothing here
-                parent.insertBefore(newElement, target);
-            }
-
-            deleteNode(tempElement);
+            // run the scripts once the inserted markup is in the document
+            runScripts(scripts);
         };
 
         /**
