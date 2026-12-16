@@ -40,14 +40,14 @@ import jakarta.faces.convert.ConverterException;
 
 public abstract class RendererWrapper extends Renderer implements FacesWrapper<Renderer> {
 
-    private final Renderer wrapped;
+    private Renderer wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public RendererWrapper() {
-        wrapped = null;
+
     }
 
     /**

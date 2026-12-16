@@ -46,14 +46,14 @@ import jakarta.faces.FacesWrapper;
 
 public abstract class LifecycleFactory implements FacesWrapper<LifecycleFactory> {
 
-    private final LifecycleFactory wrapped;
+    private LifecycleFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public LifecycleFactory() {
-        wrapped = null;
+
     }
 
     /**

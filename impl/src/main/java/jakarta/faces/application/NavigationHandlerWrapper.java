@@ -36,14 +36,14 @@ import jakarta.faces.context.FacesContext;
  */
 public abstract class NavigationHandlerWrapper extends NavigationHandler implements FacesWrapper<NavigationHandler> {
 
-    private final NavigationHandler wrapped;
+    private NavigationHandler wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public NavigationHandlerWrapper() {
-        wrapped = null;
+
     }
 
     /**

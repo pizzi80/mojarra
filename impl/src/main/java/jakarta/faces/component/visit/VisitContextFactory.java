@@ -37,14 +37,14 @@ import jakarta.faces.context.FacesContext;
  */
 public abstract class VisitContextFactory implements FacesWrapper<VisitContextFactory> {
 
-    private final VisitContextFactory wrapped;
+    private VisitContextFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public VisitContextFactory() {
-        wrapped = null;
+
     }
 
     /**

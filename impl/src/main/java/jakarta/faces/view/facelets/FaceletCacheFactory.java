@@ -32,14 +32,14 @@ import jakarta.faces.FacesWrapper;
  */
 public abstract class FaceletCacheFactory implements FacesWrapper<FaceletCacheFactory> {
 
-    private final FaceletCacheFactory wrapped;
+    private FaceletCacheFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public FaceletCacheFactory() {
-        wrapped = null;
+
     }
 
     /**

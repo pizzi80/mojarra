@@ -35,14 +35,14 @@ import jakarta.faces.context.FacesContext;
  */
 public abstract class FlowHandlerFactoryWrapper extends FlowHandlerFactory implements FacesWrapper<FlowHandlerFactory> {
 
-    private final FlowHandlerFactory wrapped;
+    private FlowHandlerFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public FlowHandlerFactoryWrapper() {
-        wrapped = null;
+
     }
 
     /**

@@ -40,14 +40,14 @@ import jakarta.faces.flow.Flow;
  */
 public abstract class ConfigurableNavigationHandlerWrapper extends ConfigurableNavigationHandler implements FacesWrapper<ConfigurableNavigationHandler> {
 
-    private final ConfigurableNavigationHandler wrapped;
+    private ConfigurableNavigationHandler wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public ConfigurableNavigationHandlerWrapper() {
-        wrapped = null;
+
     }
 
     /**

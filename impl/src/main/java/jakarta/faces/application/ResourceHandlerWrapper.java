@@ -39,14 +39,14 @@ import jakarta.faces.context.FacesContext;
  */
 public abstract class ResourceHandlerWrapper extends ResourceHandler implements FacesWrapper<ResourceHandler> {
 
-    private final ResourceHandler wrapped;
+    private ResourceHandler wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public ResourceHandlerWrapper() {
-        wrapped = null;
+
     }
 
     /**

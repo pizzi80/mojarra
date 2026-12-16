@@ -55,14 +55,14 @@ import jakarta.faces.FacesWrapper;
  */
 public abstract class ViewDeclarationLanguageFactory implements FacesWrapper<ViewDeclarationLanguageFactory> {
 
-    private final ViewDeclarationLanguageFactory wrapped;
+    private ViewDeclarationLanguageFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public ViewDeclarationLanguageFactory() {
-        wrapped = null;
+
     }
 
     /**

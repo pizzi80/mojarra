@@ -33,14 +33,14 @@ import jakarta.faces.context.FacesContext;
  */
 public abstract class ClientWindowFactory implements FacesWrapper<ClientWindowFactory> {
 
-    private final ClientWindowFactory wrapped;
+    private ClientWindowFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public ClientWindowFactory() {
-        wrapped = null;
+
     }
 
     /**

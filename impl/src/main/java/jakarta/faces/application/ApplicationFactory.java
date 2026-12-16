@@ -42,14 +42,14 @@ import jakarta.faces.FacesWrapper;
 
 public abstract class ApplicationFactory implements FacesWrapper<ApplicationFactory> {
 
-    private final ApplicationFactory wrapped;
+    private ApplicationFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public ApplicationFactory() {
-        wrapped = null;
+
     }
 
     /**

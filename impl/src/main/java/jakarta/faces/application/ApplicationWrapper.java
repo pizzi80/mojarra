@@ -57,14 +57,14 @@ import jakarta.faces.validator.Validator;
  */
 public abstract class ApplicationWrapper extends Application implements FacesWrapper<Application> {
 
-    private final Application wrapped;
+    private Application wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public ApplicationWrapper() {
-        wrapped = null;
+
     }
 
     /**

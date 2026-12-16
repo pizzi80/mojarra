@@ -33,14 +33,14 @@ import jakarta.faces.FacesWrapper;
  */
 public abstract class TagHandlerDelegateFactory implements FacesWrapper<TagHandlerDelegateFactory> {
 
-    private final TagHandlerDelegateFactory wrapped;
+    private TagHandlerDelegateFactory wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public TagHandlerDelegateFactory() {
-        wrapped = null;
+
     }
 
     /**

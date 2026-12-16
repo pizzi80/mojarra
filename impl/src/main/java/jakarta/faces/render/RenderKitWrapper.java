@@ -44,14 +44,14 @@ import jakarta.faces.context.ResponseWriter;
  */
 public abstract class RenderKitWrapper extends RenderKit implements FacesWrapper<RenderKit> {
 
-    private final RenderKit wrapped;
+    private RenderKit wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public RenderKitWrapper() {
-        wrapped = null;
+
     }
 
     /**

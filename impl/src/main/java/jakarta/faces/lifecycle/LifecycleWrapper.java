@@ -38,14 +38,14 @@ import jakarta.faces.event.PhaseListener;
 
 public abstract class LifecycleWrapper extends Lifecycle implements FacesWrapper<Lifecycle> {
 
-    private final Lifecycle wrapped;
+    private Lifecycle wrapped;
 
     /**
      * @deprecated Use the other constructor taking the implementation being wrapped.
      */
-    @Deprecated(forRemoval=true)
+    @Deprecated
     public LifecycleWrapper() {
-        wrapped = null;
+
     }
 
     /**
