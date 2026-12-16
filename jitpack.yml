@@ -1,5 +1,7 @@
 jdk:
   - openjdk17
 install:
+  # the poms keep the upstream version (no merge conflicts): the release version is the git tag, which JitPack passes in $VERSION (plugin pinned: the latest needs Maven 3.9)
+  - mvn -B org.codehaus.mojo:versions-maven-plugin:2.16.2:set -DnewVersion=$VERSION -DgenerateBackupPoms=false -DprocessAllModules
   # only the parent pom and impl: the test modules bind the glassfish-pool-maven-plugin, which needs Maven 3.9 (JitPack's is older)
   - mvn -B install -DskipTests -pl impl -am
