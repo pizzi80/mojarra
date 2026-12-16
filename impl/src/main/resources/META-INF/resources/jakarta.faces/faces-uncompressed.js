@@ -2035,7 +2035,8 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 
                 const delayValue = typeof options.delay === "number" ? options.delay : parseInt(options.delay);
 
-                if (!explicitlyDoNotDelay && Number.isNaN(delayValue)) {
+                // only a value which is not already a number must convert to a valid one
+                if (!explicitlyDoNotDelay && typeof options.delay !== "number" && Number.isNaN(delayValue)) {
                     throw new Error('invalid value for delay option: ' + options.delay);
                 }
 
