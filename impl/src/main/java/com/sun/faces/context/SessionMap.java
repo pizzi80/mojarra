@@ -130,14 +130,18 @@ public class SessionMap extends BaseContextMap<Object> {
      * Atomic with respect to the other invocations of {@link #putIfAbsent(String, Object)} and
      * {@link #computeIfAbsent(String, Function)} on the session map of the same session: the check and the put happen
      * while holding the session mutex, see {@link #getMutex(Object)}. The default {@link Map} implementation is a plain
-     * check-then-act. Creates the session if it does not exist yet, as {@link #put(String, Object)} does.
+     * check-then-act. Creates the session if it does not exist yet and the value has to be put, as {@link #put(String, Object)} does.
      */
     @Override
     public Object putIfAbsent(String key, Object value) {
         Util.notNull("key", key);
+        Object current = getAttribute(getSessionIfExists(), key);        // fast path: no lock and no session creation once the value exists
+        if (current != null) {
+            return current;
+        }
         HttpSession session = getSessionOrCreate();
         synchronized (getMutex(session)) {                                // the same mutex every session scoped manager of Mojarra already uses
-            Object current = getAttribute(session, key);
+            current = getAttribute(session, key);                         // double check under lock
             if (current == null) {
                 put(key, value);                                          // put: keeps the non serializable warning in Development stage
             }

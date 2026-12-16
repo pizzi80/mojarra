@@ -97,8 +97,12 @@ public class ApplicationMap extends BaseContextMap<Object> {
     @Override
     public Object putIfAbsent(String key, Object value) {
         Util.notNull("key", key);
+        Object current = servletContext.getAttribute(key);               // fast path: no lock once the value exists
+        if (current != null) {
+            return current;
+        }
         synchronized (servletContext) {                                  // the ServletContext is the one object shared by every thread of this web application
-            Object current = servletContext.getAttribute(key);
+            current = servletContext.getAttribute(key);                  // double check under lock
             if (current == null) {
                 servletContext.setAttribute(key, value);
             }
