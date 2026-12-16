@@ -48,8 +48,7 @@ public @interface RequestCookieMap {
      *
      * @since 4.0
      */
-    final class Literal extends AnnotationLiteral<RequestCookieMap> implements RequestCookieMap {
-
+    public static final class Literal extends AnnotationLiteral<RequestCookieMap> implements RequestCookieMap {
         private static final long serialVersionUID = 1L;
 
         /**
