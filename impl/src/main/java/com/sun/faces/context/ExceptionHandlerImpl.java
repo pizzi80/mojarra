@@ -272,11 +272,12 @@ public class ExceptionHandlerImpl extends ExceptionHandler {
 
     /**
      * @param c <code>Throwable</code> implementation class
-     * @return <code>true</code> if <code>c</code> is assignable from FacesException.class or ELException.class
+     * @return <code>true</code> if <code>c</code> is FacesException.class or ELException.class
      */
     private boolean shouldUnwrap(Class<? extends Throwable> c) {
-        // https://github.com/jakartaee/faces/issues/864
-        return FacesException.class.isAssignableFrom(c) || ELException.class.isAssignableFrom(c);
+
+        return FacesException.class.equals(c) || ELException.class.equals(c);
+
     }
 
     private boolean isRethrown(Throwable t) {
