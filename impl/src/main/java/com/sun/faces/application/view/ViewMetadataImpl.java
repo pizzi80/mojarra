@@ -152,7 +152,7 @@ public class ViewMetadataImpl extends ViewMetadata {
 
     // ----------------------------------------------------------------------------------------------- UIImportConstants
 
-    private static void importConstantsIfNecessary(FacesContext context, UIViewRoot root) {
+    static void importConstantsIfNecessary(FacesContext context, UIViewRoot root) {
         for (UIImportConstants importConstants : getImportConstants(root)) {
             String type = importConstants.getType();
 
@@ -168,7 +168,6 @@ public class ViewMetadataImpl extends ViewMetadata {
                 var = type.substring(Math.max(innerClass, outerClass) + 1);
             }
 
-            // stored under var: the constants are collected only once (the old check looked for the type, which is never the key)
             context.getExternalContext().getApplicationMap().computeIfAbsent(var, key -> collectConstants(type));
         }
     }

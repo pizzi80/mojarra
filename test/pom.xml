@@ -126,8 +126,10 @@
         <!-- Extra raw <context-param> XML filtered into perf web.xml; default empty. Here (not perf) so server profiles can inject server-specific params (e.g. wildfly-myfaces sets WAR_BUNDLES_JSF_IMPL). -->
         <webapp.additionalContextParams></webapp.additionalContextParams>
 
-        <!-- Max heap aligned across every server profile (consumed by the server profiles below) so the
-             cross-server comparison is apples-to-apples. The webapp context-param knobs live in perf/pom.xml. -->
+        <!-- Heap aligned across every server profile (consumed by the server profiles below) so the
+             cross-server comparison is apples-to-apples. Min heap = max heap so that no heap resize happens during
+             the measurements (GlassFish and Payara only take glassfish.maxHeapSize, so they keep the max heap only).
+             The webapp context-param knobs live in perf/pom.xml. -->
         <perf.heapSize>1g</perf.heapSize>
         <perf.jvmArguments>-Xms${perf.heapSize} -Xmx${perf.heapSize}</perf.jvmArguments>
     </properties>
@@ -799,9 +801,7 @@
                                             <directory>${project.basedir}/../base/src/test/resources/arquillian/liberty</directory>
                                             <includes>
                                                 <include>server.xml</include> <!-- server.xml enables facesContainer-4.1 to run bundled Mojarra. -->
-                                                <include>jvm.options</include> <!-- aligned -Xmx; filtered from ${perf.jvmArguments}. -->
                                             </includes>
-                                            <filtering>true</filtering> <!-- interpolate ${perf.jvmArguments} in jvm.options. -->
                                         </resource>
                                     </resources>
                                     <overwrite>true</overwrite>
@@ -815,6 +815,7 @@
                         <configuration>
                             <systemPropertyVariables>
                                 <arquillian.launch>liberty</arquillian.launch>
+                                <perf.jvmArguments>${perf.jvmArguments}</perf.jvmArguments>
                             </systemPropertyVariables>
                         </configuration>
                     </plugin>
@@ -1456,9 +1457,7 @@
                                             <directory>${project.basedir}/../base/src/test/resources/arquillian/liberty</directory>
                                             <includes>
                                                 <include>server.xml</include>
-                                                <include>jvm.options</include>
                                             </includes>
-                                            <filtering>true</filtering>
                                         </resource>
                                     </resources>
                                     <overwrite>true</overwrite>
@@ -1472,6 +1471,7 @@
                         <configuration>
                             <systemPropertyVariables>
                                 <arquillian.launch>liberty</arquillian.launch>
+                                <perf.jvmArguments>${perf.jvmArguments}</perf.jvmArguments>
                             </systemPropertyVariables>
                         </configuration>
                     </plugin>

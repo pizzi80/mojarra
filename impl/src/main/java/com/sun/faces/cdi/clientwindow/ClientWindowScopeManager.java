@@ -65,7 +65,6 @@ public class ClientWindowScopeManager implements HttpSessionListener {
      * @return our instance
      */
     public static ClientWindowScopeManager getInstance(FacesContext facesContext) {
-        // atomic: ApplicationMap.computeIfAbsent does the double check under the ServletContext lock
         return (ClientWindowScopeManager) facesContext.getExternalContext().getApplicationMap().computeIfAbsent(CLIENT_WINDOW_SCOPE_MANAGER, key -> new ClientWindowScopeManager());
     }
 

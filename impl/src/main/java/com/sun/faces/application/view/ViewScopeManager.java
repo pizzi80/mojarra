@@ -237,7 +237,6 @@ public class ViewScopeManager implements HttpSessionListener, ViewMapListener {
      * @return our instance.
      */
     public static ViewScopeManager getInstance(FacesContext facesContext) {
-        // atomic: ApplicationMap.computeIfAbsent does the double check under the ServletContext lock
         return (ViewScopeManager) facesContext.getExternalContext().getApplicationMap().computeIfAbsent(VIEW_SCOPE_MANAGER, key -> new ViewScopeManager(facesContext));
     }
 

@@ -505,7 +505,7 @@ public class FlowHandlerImpl extends FlowHandler {
     @SuppressWarnings("unchecked")
     private Map<String, Boolean> getClientWindowIdsWithFlowStack(ExternalContext extContext) {
         return (Map<String, Boolean>) extContext.getSessionMap().computeIfAbsent(CLIENT_WINDOW_IDS_WITH_FLOW_STACK,
-            key -> new LRUMap<String, Boolean>(getNumberOfClientWindows(extContext)));   // atomic: SessionMap.computeIfAbsent locks on the session mutex
+            key -> new LRUMap<String, Boolean>(getNumberOfClientWindows(extContext)));
     }
 
     private int getNumberOfClientWindows(ExternalContext extContext) {

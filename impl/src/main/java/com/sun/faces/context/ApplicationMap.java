@@ -90,19 +90,19 @@ public class ApplicationMap extends BaseContextMap<Object> {
 
     /**
      * Atomic with respect to the other invocations of {@link #putIfAbsent(String, Object)} and
-     * {@link #computeIfAbsent(String, Function)} on the application map of the same web application: the check and the
-     * put happen while holding the lock of the {@link ServletContext}, the same lock which {@code ELFlash} and
-     * {@code DbfFactory} already use. The default {@link Map} implementation is a plain check-then-act.
+     * {@link #computeIfAbsent(String, Function)} on the application map of the same web application, as the check and the
+     * put happen while holding the lock of the {@link ServletContext}. The default implementation of {@link Map} is a
+     * plain check-then-act.
      */
     @Override
     public Object putIfAbsent(String key, Object value) {
         Util.notNull("key", key);
-        Object current = servletContext.getAttribute(key);               // fast path: no lock once the value exists
+        Object current = servletContext.getAttribute(key);
         if (current != null) {
             return current;
         }
-        synchronized (servletContext) {                                  // the ServletContext is the one object shared by every thread of this web application
-            current = servletContext.getAttribute(key);                  // double check under lock
+        synchronized (servletContext) {
+            current = servletContext.getAttribute(key);
             if (current == null) {
                 servletContext.setAttribute(key, value);
             }
@@ -112,23 +112,23 @@ public class ApplicationMap extends BaseContextMap<Object> {
 
     /**
      * Atomic with respect to the other invocations of {@link #putIfAbsent(String, Object)} and
-     * {@link #computeIfAbsent(String, Function)} on the application map of the same web application, see
-     * {@link #putIfAbsent(String, Object)}. The mapping function runs while holding the lock: it may read or write other
-     * keys of this map (the lock is reentrant), but it must not block on another thread which needs this lock.
+     * {@link #computeIfAbsent(String, Function)} on the application map of the same web application, as the check and the
+     * put happen while holding the lock of the {@link ServletContext}. The mapping function is invoked while holding that
+     * lock: it may access other keys of this map, but it must not wait for another thread which needs that lock.
      */
     @Override
     public Object computeIfAbsent(String key, Function<? super String, ?> mappingFunction) {
         Util.notNull("key", key);
         Util.notNull("mappingFunction", mappingFunction);
-        Object current = servletContext.getAttribute(key);               // fast path: no lock once the value exists
+        Object current = servletContext.getAttribute(key);
         if (current != null) {
             return current;
         }
         synchronized (servletContext) {
-            current = servletContext.getAttribute(key);                  // double check under lock
+            current = servletContext.getAttribute(key);
             if (current == null) {
                 current = mappingFunction.apply(key);
-                if (current != null) {                                   // as per Map contract: a null result records no mapping
+                if (current != null) {
                     servletContext.setAttribute(key, current);
                 }
             }

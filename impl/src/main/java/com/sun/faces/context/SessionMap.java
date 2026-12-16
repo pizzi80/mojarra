@@ -177,6 +177,57 @@ public class SessionMap extends BaseContextMap<Object> {
         }
     }
 
+    /**
+     * Atomic with respect to the other invocations of {@link #putIfAbsent(String, Object)} and
+     * {@link #computeIfAbsent(String, Function)} on the session map of the same session, as the check and the put happen
+     * while holding the session mutex, see {@link #getMutex(Object)}. The default implementation of {@link Map} is a plain
+     * check-then-act. Creates the session if it does not exist yet and the value has to be put, as {@link #put(String, Object)} does.
+     */
+    @Override
+    public Object putIfAbsent(String key, Object value) {
+        Util.notNull("key", key);
+        Object current = get(key);
+        if (current != null) {
+            return current;
+        }
+        HttpSession session = getSession(true);
+        synchronized (getMutex(session)) {
+            current = session.getAttribute(key);
+            if (current == null) {
+                put(key, value);
+            }
+            return current;
+        }
+    }
+
+    /**
+     * Atomic with respect to the other invocations of {@link #putIfAbsent(String, Object)} and
+     * {@link #computeIfAbsent(String, Function)} on the session map of the same session, as the check and the put happen
+     * while holding the session mutex, see {@link #getMutex(Object)}. The mapping function is invoked while holding that
+     * mutex: it may access other keys of this map, but it must not wait for another thread which needs that mutex. The
+     * session is created only when the value has to be computed.
+     */
+    @Override
+    public Object computeIfAbsent(String key, Function<? super String, ?> mappingFunction) {
+        Util.notNull("key", key);
+        Util.notNull("mappingFunction", mappingFunction);
+        Object current = get(key);
+        if (current != null) {
+            return current;
+        }
+        HttpSession session = getSession(true);
+        synchronized (getMutex(session)) {
+            current = session.getAttribute(key);
+            if (current == null) {
+                current = mappingFunction.apply(key);
+                if (current != null) {
+                    put(key, current);
+                }
+            }
+            return current;
+        }
+    }
+
     @Override
     public boolean equals(Object obj) {
         return obj instanceof SessionMap && super.equals(obj);

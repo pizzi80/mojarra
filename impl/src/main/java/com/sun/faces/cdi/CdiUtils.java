@@ -412,7 +412,7 @@ public final class CdiUtils {
     }
 
     /**
-     * Returns the name of the given bean: {@link Bean#getName()}, which also honors a {@link Named} declared on a
+     * Returns the name of the given bean: {@link Bean#getName()}, which also honors a <code>&#64;Named</code> declared on a
      * stereotype, otherwise the default name of {@link Bean#getBeanClass()}, see {@link #getDefaultBeanName(Class)}.
      *
      * @param bean the bean.
@@ -420,7 +420,12 @@ public final class CdiUtils {
      */
     public static String getBeanName(Bean<?> bean) {
         String name = bean.getName();
-        return name != null ? name : getDefaultBeanName(bean.getBeanClass());     // a bean without @Named has no EL name
+
+        if (name != null) {
+            return name;
+        }
+
+        return getDefaultBeanName(bean.getBeanClass());
     }
 
     /**

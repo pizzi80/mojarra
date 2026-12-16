@@ -116,7 +116,7 @@ public class ViewScopeContextManager {
      * Create the bean.
      *
      * @param <T> the type.
-     * @param facesContext the Faces context.
+     * @param facesContext the faces context.
      * @param contextual the contextual.
      * @param creational the creational.
      * @return the value or null if not found.
@@ -131,7 +131,7 @@ public class ViewScopeContextManager {
         T contextualInstance = contextual.create(creational);
 
         if (contextualInstance != null) {
-            String name = contextual instanceof Bean<?> bean ? getBeanName(bean) : getDefaultBeanName(contextualInstance.getClass());   // the Bean metadata is immune to the subclasses which Weld generates
+            String name = contextual instanceof Bean ? getBeanName((Bean<?>) contextual) : getDefaultBeanName(contextualInstance.getClass());
             facesContext.getViewRoot().getViewMap(true).put(name, contextualInstance);
             String passivationCapableId = ((PassivationCapable) contextual).getId();
 
@@ -185,7 +185,7 @@ public class ViewScopeContextManager {
      * Get the value from the view map (or null if not found).
      *
      * @param <T> the type.
-     * @param facesContext the Faces context.
+     * @param facesContext the faces context.
      * @param contextual the contextual.
      * @return the value or null if not found.
      */
