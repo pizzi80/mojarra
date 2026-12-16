@@ -425,29 +425,23 @@ public final class CdiUtils {
 
     /**
      * Returns the default name of a bean of the given class: the simple name of its first non-synthetic class, with its
-     * first character in lower case. The class of a bean instance can be a synthetic subclass which the CDI
-     * implementation generated for interceptors or decorators, such as <code>Test$Proxy$_$$_WeldSubclass</code>; the
-     * declared bean class is the first non-synthetic class above it.
+     * first character in lower case. The class of a bean instance can be a synthetic subclass which the CDI implementation
+     * generated for interceptors or decorators, such as <code>Test$Proxy$_$$_WeldSubclass</code>; the declared bean class
+     * is the first non-synthetic class above it.
      *
      * @param type the class of the bean, or of a bean instance.
      * @return the default name of a bean of the given class.
      */
     public static String getDefaultBeanName(Class<?> type) {
         Class<?> beanClass = type;
-        while (beanClass.isSynthetic() && beanClass.getSuperclass() != null) {   // Weld marks all its generated proxy classes synthetic (since Weld 2.3)
+
+        while (beanClass.isSynthetic() && beanClass.getSuperclass() != null) {
             beanClass = beanClass.getSuperclass();
         }
 
         String simpleName = beanClass.getSimpleName();
-        if (simpleName.isEmpty()) {
-            return simpleName;                                                    // anonymous class: no name to derive from
-        }
 
-        int firstCodePoint = simpleName.codePointAt(0);                           // code point, not char: a surrogate pair stays whole
-        return new StringBuilder(simpleName.length())
-                .appendCodePoint(Character.toLowerCase(firstCodePoint))           // locale independent, one code point to one code point
-                .append(simpleName, Character.charCount(firstCodePoint), simpleName.length())
-                .toString();
+        return Character.toLowerCase(simpleName.charAt(0)) + simpleName.substring(1);
     }
 
     /**
