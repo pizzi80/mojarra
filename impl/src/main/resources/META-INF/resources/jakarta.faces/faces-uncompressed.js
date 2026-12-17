@@ -35,12 +35,13 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
     const isNotNull = (value) => !isNull(value);
 
     /**
-     * Get the head from document.
+     * The head of the document, where the scripts and stylesheets of the ajax updates are added.
+     * document.head is there in every HTML page: the parser creates it even when the markup has no head tag.
+     * It is null only in a page served as XML (application/xhtml+xml) without a head element: then the root element.
+     * (The former getElementsByTagName('head') fallback was for IE up to 8, which had no document.head.)
      * @ignore
      */
-    const getHead = () => {
-        return document.head || document.getElementsByTagName('head')[0] || document.documentElement;
-    };
+    const getHead = () => document.head || document.documentElement;
 
     /**
      * Get a property of the given form, also when a field of the form is named like the property.
@@ -354,136 +355,132 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         };
 
         /**
-         * Parse markup into an inert fragment, as the content of a template element.
-         * Scripts parsed this way are not run, stylesheets are not loaded, and the elements which are only valid inside
-         * a table (tr, td, tbody, ...) are parsed as they are, without having to enclose them in a table.
-         * The parsed nodes are imported into this document, so that their inline event handlers work.
+         * The one range used to parse the markup. Every range is live: the browser updates all the live ranges at every
+         * change of the DOM, so a new range per parse slows the updates down until it is garbage collected (3x on small updates).
+         * @ignore
+         */
+        const PARSE_RANGE = document.createRange();
+
+        /**
+         * Parse markup as the content of the given element, like its innerHTML would: the elements which are only valid
+         * inside a table (tr, td, ...) stay as they are when the context is a table (section).
+         * The nodes are created directly in this document: no copy, and their inline event handlers work.
+         * The parser does not run the scripts, but a browser runs them once inserted: remove them first with extractScripts.
          * @param {string} html the markup
+         * @param {Node} context the element whose content the markup is parsed as (the parent of the replaced or inserted nodes)
          * @returns {DocumentFragment} the parsed markup
          * @ignore
          */
-        const parseFragment = function parseFragment(html) {
-            const template = document.createElement('template');
-            template.innerHTML = html;
-            // imported, not adopted: jsdom does not bind the inline event handlers of nodes parsed in an inert document
-            return document.importNode(template.content, true);
+        const parseFragment = function parseFragment(html, context) {
+            PARSE_RANGE.selectNodeContents(context);
+            return PARSE_RANGE.createContextualFragment(html);
         };
 
         /**
-         * Run an array of script elements.
-         * @param scripts Array of script elements.
+         * Parse markup in the given context, insert it with the given function and then run its scripts.
+         * @param {string} html the markup
+         * @param {Node} context the parent of the inserted nodes
+         * @param {function(DocumentFragment)} insert inserts the parsed markup in the document
+         * @ignore
+         */
+        const insertMarkup = function insertMarkup(html, context, insert) {
+            const fragment = parseFragment(html, context);
+            const scripts = extractScripts(fragment);     // before inserting: a browser would run them on insertion
+            insert(fragment);
+            runScripts(scripts);                           // after inserting: the scripts find the elements they look for
+        };
+
+        /**
+         * What may precede the code of an inline script: html comment, line or block comment, CDATA start.
+         * @ignore
+         */
+        const SCRIPT_LEADING_CRUFT = /^\s*(<!--)*\s*(\/\/)*\s*(\/\*)*\s*\n*\**\n*\s*\*.*\n*\s*\*\/(<!\[CDATA\[)*/;
+
+        /**
+         * Run the given script elements in order, as the browser does with the scripts of a page:
+         * an external script is loaded once (not when the page already has it) and the following scripts wait for it,
+         * also when it fails to load; an inline script runs at once.
+         * @param {NodeList|Element[]} scripts the script elements, already removed from the markup
          * @ignore
          */
         const runScripts = function runScripts(scripts) {
-            if (!scripts || scripts.length === 0) {
+            if (scripts.length === 0) {
                 return;
-            }
-
-            const loadedScripts = document.getElementsByTagName("script");
-            const loadedScriptUrls = [];
-
-            for ( const scriptNode of loadedScripts ) {
-                const url = scriptNode.getAttribute("src");
-                if (url) loadedScriptUrls.push(url);
             }
 
             const head = getHead();
-            runScript(head, loadedScriptUrls, scripts, 0);
-        };
-
-        /**
-         * Run script at given index.
-         * @param head Document's head.
-         * @param loadedScriptUrls URLs of scripts which are already loaded.
-         * @param scripts Array of script elements.
-         * @param index Index of script to be loaded.
-         * @ignore
-         */
-        const runScript = function runScript(head, loadedScriptUrls, scripts, index) {
-            if (index >= scripts.length) {
-                return;
-            }
-
-            // Regex to remove leading cruft
-            const stripStart = /^\s*(<!--)*\s*(\/\/)*\s*(\/\*)*\s*\n*\**\n*\s*\*.*\n*\s*\*\/(<!\[CDATA\[)*/;
-
-            const scriptLoadedStates = [ 'loaded','complete' ];
-
-            const scriptElement = scripts[index];
-            const url = scriptElement.getAttribute("src");
-            let scriptLoadedViaUrl = false;
-
             const nonce = getNonce();
 
-            if (url) {
-                // if this is already loaded, don't load it
-                // it's never necessary, and can make debugging difficult
-                if (loadedScriptUrls.indexOf(url) < 0) {
-                    // create script node
-                    let scriptNode = document.createElement('script');
-                    cloneAttributes(scriptNode, scriptElement);
-                    scriptNode.nonce = nonce;
-                    scriptNode.src = url; // add the src to the script node
-                    scriptNode.onload = scriptNode.onreadystatechange = function(_, abort) {
-                        if (abort || !scriptNode.readyState || scriptLoadedStates.includes(scriptNode.readyState) ) {
-                            scriptNode = null;                                           // why?
-                            runScript(head, loadedScriptUrls, scripts, index + 1); // Run next script.
+            // the urls of the external scripts already in the page: a Set, so each lookup does not scan them all
+            const loadedScriptUrls = new Set();
+            for (const script of document.querySelectorAll("script[src]")) {
+                loadedScriptUrls.add(script.getAttribute("src"));   // straight into the Set, no intermediate array
+            }
+
+            const runFrom = function runFrom(index) {
+                // a loop, not a recursion per script: many inline scripts cannot overflow the stack
+                for (let i = index; i < scripts.length; i++) {
+                    const script = scripts[i];
+                    const url = script.getAttribute("src");
+
+                    if (url) {
+                        // already loaded: loading it again is never necessary and makes debugging difficult
+                        if (!loadedScriptUrls.has(url)) {
+                            loadedScriptUrls.add(url);                              // the same script twice in one update is loaded once
+                            const scriptNode = document.createElement("script");
+                            cloneAttributes(scriptNode, script);
+                            scriptNode.nonce = nonce;
+                            scriptNode.src = url;
+                            scriptNode.onload = scriptNode.onerror = () => runFrom(i + 1);  // the next scripts wait for this one
+                            head.appendChild(scriptNode);                           // add it to the end of the head (and don't remove it)
+                            return;
                         }
-                    };
-                    head.appendChild(scriptNode); // add it to end of the head (and don't remove it)
-                    scriptLoadedViaUrl = true;
+                    } else {
+                        // the content of the tag, without leading CDATA and such
+                        const code = script.textContent.replace(SCRIPT_LEADING_CRUFT, EMPTY);
+                        if (code) {
+                            executeScriptWithNonce(head, code, nonce);
+                        }
+                    }
                 }
-            } else if (scriptElement.textContent) {
-                // else get content of tag, without leading CDATA and such
-                const script = scriptElement.textContent.replace(stripStart, EMPTY);
+            };
 
-                if (!!script) {
-                    executeScriptWithNonce(head, script, nonce);
-                }
-            }
-
-            if (!scriptLoadedViaUrl) {
-                runScript(head, loadedScriptUrls, scripts, index + 1); // Run next script.
-            }
+            runFrom(0);
         };
 
         /**
-         * Add the stylesheets of an already parsed element to the head, skipping those already loaded.
+         * The stylesheet links: rel is a space separated list of keywords, case insensitive; the type, if any, text/css.
+         * Without the rel check an icon or a preload link would be added to the head as a stylesheet.
+         * @ignore
+         */
+        const STYLESHEETS = "link[rel~='stylesheet' i][href]:not([type]), "
+                          + "link[rel~='stylesheet' i][href][type=''], "
+                          + "link[rel~='stylesheet' i][href][type='text/css' i]";
+
+        /**
+         * Add the stylesheets of already parsed markup to the head, skipping those already loaded.
          * Only link elements count: link markup within attribute values or text is not a stylesheet.
          * @param {ParentNode} root the parsed markup: an element, a document or a fragment
          * @ignore
          */
         const runStylesheets = function runStylesheets(root) {
-            // the head of the document, note that document.head do not always work
+            const links = root.querySelectorAll(STYLESHEETS);
+            if (links.length === 0) {
+                return;
+            }
+
+            // the urls of the stylesheets already in the page: a Set, so each lookup does not scan them all
+            const loadedStylesheetUrls = new Set();
+            for (const link of document.querySelectorAll(STYLESHEETS)) {
+                loadedStylesheetUrls.add(link.getAttribute("href"));
+            }
+
             const head = getHead();
-
-            let loadedStylesheetUrls = null;
-
-            for (const link of root.querySelectorAll("link")) {
-                // skip links without href, or with a type other than text/css
-                const type = link.getAttribute("type");
+            for (const link of links) {
                 const url = link.getAttribute("href");
-                if ((!!type && type !== "text/css") || !url) {
-                    continue;
-                }
-                if (loadedStylesheetUrls === null) {
-                    loadedStylesheetUrls = [];
-
-                    for (const loadedLink of document.getElementsByTagName("link")) {
-                        const loadedType = loadedLink.getAttribute("type");
-                        const loadedUrl = loadedLink.getAttribute("href");
-                        if ((!loadedType || loadedType === "text/css") && loadedUrl) {
-                            loadedStylesheetUrls.push(loadedUrl);
-                        }
-                    }
-                }
-
-                if (loadedStylesheetUrls.indexOf(url) < 0) {
-                    // create stylesheet node
-                    const linkNode = link.cloneNode(false);
-                    linkNode.type = 'text/css';
-                    linkNode.rel = 'stylesheet';
-                    head.appendChild(linkNode); // add it to end of the head (and don't remove it)
+                if (url && !loadedStylesheetUrls.has(url)) {
+                    loadedStylesheetUrls.add(url);                  // the same stylesheet twice in one update is added once
+                    head.appendChild(link.cloneNode(false));        // add it to the end of the head (and don't remove it)
                 }
             }
         };
@@ -743,27 +740,43 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         };
 
         /**
+         * The start tag of the body: an attribute value in quotes may hold a '>'.
+         * @ignore
+         */
+        const BODY_START_TAG = /<body(?=[\s\/>])(?:[^>"']|"[^"]*"|'[^']*')*>/i;
+
+        /**
          * Replace the content of the body with the given markup: the update of the whole view (@all, ajax navigation).
          * The body element itself is kept; when the markup holds a body tag, its attributes are copied to it.
          * @param {string} src the markup of the body, or of its content only
          * @ignore
          */
         const updateBody = function updateBody(src) {
-            // document.body is not working as expected
+            // the body by tag name: document.body works in current browsers and in HtmlUnit 4.11, but it is the frameset in a frameset document
             const docBody = document.getElementsByTagName('body')[0];
 
-            // the markup holds the body tag: parse it as a whole document, which keeps the attributes of the body
-            // (not as innerHTML of an html element: HtmlUnit drops the head and body elements there)
-            // test the markup: <template> drops <html>/<head>/<body> and DOMParser always makes a body
-            if (/<body[\s>]/i.test(src)) {
-                const newDocument = new DOMParser().parseFromString(src, "text/html");
+            // test the markup: once parsed it cannot tell, <template> drops <html>/<head>/<body> and DOMParser always makes a body
+            const bodyStartTag = BODY_START_TAG.exec(src);
+
+            // the markup holds the body tag: its attributes are copied to the current body
+            if (bodyStartTag) {
+                const bodyStart = bodyStartTag.index + bodyStartTag[0].length;
+
+                // only the head and the body start tag are parsed as a document, which keeps the attributes of the body
+                // (not as innerHTML of an html element: every real browser keeps the body there, but HtmlUnit drops the head and body,
+                // and HtmlUnit is still the browser the Faces TCK certifies the implementations with)
+                const newDocument = new DOMParser().parseFromString(src.slice(0, bodyStart), "text/html");
                 // not newDocument.body: in a frameset document that is the frameset
                 const newBody = newDocument.getElementsByTagName("body")[0];
                 if (!newBody) {
                     throw new Error("Can't find body tag in returned document.");
                 }
+
+                // the content of the body is parsed directly in this document, as content of the body: no copy of the nodes
+                const content = parseFragment(src.slice(bodyStart), docBody);
                 runStylesheets(newDocument);
-                const scripts = extractScripts(newDocument);
+                runStylesheets(content);
+                const scripts = [...extractScripts(newDocument), ...extractScripts(content)];    // in document order
 
                 // copy the attributes of the new body to the current one
                 try {
@@ -775,16 +788,12 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                     }
                 }
 
-                // imported, not adopted: jsdom does not bind the inline event handlers of nodes parsed in an inert document
-                docBody.replaceChildren(...document.importNode(newBody, true).childNodes);
+                docBody.replaceChildren(content);
                 runScripts(scripts);
             }
             // the markup holds only the content of the body
             else {
-                const fragment = parseFragment(src);
-                const scripts = extractScripts(fragment);
-                docBody.replaceChildren(fragment);
-                runScripts(scripts);
+                insertMarkup(src, docBody, fragment => docBody.replaceChildren(fragment));
             }
         };
 
@@ -799,7 +808,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             // in order to not lose focus when updating,
             // input elements need to be updated in place.
             if (element.nodeName.toLowerCase() === 'input') {
-                const newElement = parseFragment(html).firstElementChild;
+                const newElement = parseFragment(html, element.parentNode).firstElementChild;
                 if (newElement) {
                     cloneAttributes(element, newElement);
                 }
@@ -811,10 +820,8 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                 return;
             }
 
-            const fragment = parseFragment(html);
-            const scripts = extractScripts(fragment);
-            element.replaceWith(fragment); // every top level node of the markup, also within a table
-            runScripts(scripts);
+            // parsed as content of the parent: a tr stays a tr within a tbody
+            insertMarkup(html, element.parentNode, fragment => element.replaceWith(fragment));
         };
 
         /**
@@ -848,7 +855,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             if (id === "jakarta.faces.ViewHead") {
                 throw new Error("jakarta.faces.ViewHead not supported - browsers cannot reliably replace the head's contents");
             } else if (id === "jakarta.faces.Resource") {
-                const resources = parseFragment(src);
+                const resources = parseFragment(src, getHead());
                 runStylesheets(resources);
                 runScripts(extractScripts(resources));
             } else {
@@ -901,21 +908,10 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
             const target = getElemById(element.firstChild.getAttribute('id'));
             const html = element.firstChild.textContent;
 
-            // parse the markup, also the table inner elements (tr, td, ...) without any enclosing table
-            const fragment = parseFragment(html);
-            const scripts = extractScripts(fragment);
-
-            // if only scripts were inserted there is nothing else to insert
-            if (fragment.hasChildNodes()) {
-                if (element.firstChild.nodeName === 'after') {
-                    target.after(fragment);
-                } else { // otherwise, this is a 'before' element
-                    target.before(fragment);
-                }
-            }
-
-            // run the scripts once the inserted markup is in the document
-            runScripts(scripts);
+            // parsed as content of the parent of the target: a tr stays a tr within a tbody
+            insertMarkup(html, target.parentNode, element.firstChild.nodeName === 'after'
+                ? fragment => target.after(fragment)
+                : fragment => target.before(fragment));      // otherwise, this is a 'before' element
         };
 
         /**
