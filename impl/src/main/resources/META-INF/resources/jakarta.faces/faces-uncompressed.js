@@ -568,108 +568,36 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         };
 
         /**
-         * @ignore
-         */
-        const propertyToAttribute = function propertyToAttribute(name) {
-            if (name === 'className')    return 'class';
-            else if (name === 'xmllang') return 'xml:lang';
-            else                         return name.toLowerCase();
-        };
-
-        // Enumerate all the names of the event listeners
-        const LISTENER_NAMES = [
-            'onclick', 'ondblclick', 'onmousedown', 'onmousemove', 'onmouseout',
-            'onmouseover', 'onmouseup', 'onkeydown', 'onkeypress', 'onkeyup',
-            'onhelp', 'onblur', 'onfocus', 'onchange', 'onload', 'onunload', 'onabort',
-            'onreset', 'onselect', 'onsubmit'
-        ];
-
-        // enumerate core element attributes - without 'dir' as special case
-        const coreElementProperties = ['className', 'title', 'lang', 'xmllang'];
-
-        // enumerate additional input element attributes
-        const inputElementProperties = [ 'name', 'value', 'src', 'alt', 'useMap', 'tabIndex', 'accessKey', 'accept', 'type' ];
-
-        // core + input element properties
-        const coreAndInputElementProperties = coreElementProperties.concat(inputElementProperties);
-
-        // enumerate additional integer input attributes
-        const inputElementPositiveIntegerProperties = [ 'size', 'maxLength' ];
-
-        // enumerate additional boolean input attributes
-        const inputElementBooleanProperties = [ 'checked', 'disabled', 'readOnly' ];
-
-        /**
-         * copy all attributes from one element to another - except id
-         * @param target element to copy attributes to
-         * @param source element to copy attributes from
+         * Copy all the attributes of one element to another, except the id, and remove those the source does not have.
+         * Every attribute counts (aria-*, placeholder, required, data-*, on* handlers, integrity of a script, ...),
+         * so an update can also remove one. Only the attributes which change are written: each write can restyle the page.
+         * The live state of an input (its current value, checked) is in its properties: they follow the source too.
+         * @param {Element} target element to copy the attributes to
+         * @param {Element} source element to copy the attributes from
          * @ignore
          */
         const cloneAttributes = function cloneAttributes(target, source) {
-
-            const isInputElement = target.nodeName.toLowerCase() === 'input';
-            const propertyNames = isInputElement ? coreAndInputElementProperties : coreElementProperties;
-            const isXML = !source.ownerDocument.contentType || source.ownerDocument.contentType === 'text/xml';
-
-            for (const propertyName of propertyNames) {
-                const attributeName = propertyToAttribute(propertyName);
-                if (!source.hasAttribute(attributeName)) {
-                    target.removeAttribute(attributeName);
-                    continue;
-                }
-                const sourceValue = isXML ? source.getAttribute(attributeName) : source[propertyName];
-                if (isNotNull(sourceValue)) target[propertyName] = sourceValue;
-            }
-
-            if (isInputElement) {
-                for (const propertyName of inputElementPositiveIntegerProperties) {
-                    const attributeName = propertyToAttribute(propertyName);
-                    const sourceValue = isXML ? source.getAttribute(attributeName) : source[propertyName];
-                    if (parseInt(sourceValue) >= 0) target[propertyName] = sourceValue;
-                }
-
-                for (const booleanPropertyName of inputElementBooleanProperties) {
-                    const newBooleanValue = source[booleanPropertyName];
-                    if (isNotNull(newBooleanValue)) target[booleanPropertyName] = newBooleanValue;
+            // backwards: removing an attribute shifts the live list
+            const targetAttributes = target.attributes;
+            for (let i = targetAttributes.length - 1; i >= 0; i--) {
+                const attribute = targetAttributes[i];
+                if (attribute.name !== "id" && !source.hasAttributeNS(attribute.namespaceURI, attribute.localName)) {
+                    target.removeAttributeNode(attribute);
                 }
             }
 
-            //'style' attribute special case
-            if (source.hasAttribute('style')) {
-                const sourceStyle = source.getAttribute('style');
-                if (isNotNull(sourceStyle)) target.setAttribute('style', sourceStyle);
-            } else if (target.hasAttribute('style')) {
-                target.removeAttribute('style');
-            }
-
-            // Special case for 'dir' attribute
-            if (source.dir !== target.dir) {
-                if (source.hasAttribute('dir')) {
-                    target.dir = source.dir;
-                } else if (target.hasAttribute('dir')) {
-                    target.dir = '';
+            for (const attribute of source.attributes) {
+                if (attribute.name !== "id" && target.getAttributeNS(attribute.namespaceURI, attribute.localName) !== attribute.value) {
+                    target.setAttributeNS(attribute.namespaceURI, attribute.name, attribute.value);
                 }
             }
 
-            for (const name of LISTENER_NAMES) {
-                target[name] = source[name] ? source[name] : null;
-                if (source[name]) {
-                    source[name] = null;
+            // the value and checked attributes are only the defaults: the current state is in the properties
+            if (target.nodeName === "INPUT") {
+                if (target.type !== "file") {           // the value of a file input can only be cleared by a script
+                    target.value = source.value;
                 }
-            }
-
-            // clone HTML5 data-* attributes
-            const sourceDataset = source.dataset;
-            const targetDataset = target.dataset;
-            if (targetDataset || sourceDataset) {
-                //cleanup the dataset
-                for (const tp in targetDataset) {
-                    delete targetDataset[tp];
-                }
-                //copy dataset's properties
-                for (const sp in sourceDataset) {
-                    targetDataset[sp] = sourceDataset[sp];
-                }
+                target.checked = source.checked;
             }
         };
 
