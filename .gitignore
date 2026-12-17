@@ -37,3 +37,4 @@ nb-configuration.xml
 
 # Sources of the 5.0 branch, left behind when switching from it
 /impl/src/main/ts/
+pom.xml.versionsBackup
