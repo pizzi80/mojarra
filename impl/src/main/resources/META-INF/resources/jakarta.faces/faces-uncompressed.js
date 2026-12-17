@@ -357,6 +357,7 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
          * Parse markup into an inert fragment, as the content of a template element.
          * Scripts parsed this way are not run, stylesheets are not loaded, and the elements which are only valid inside
          * a table (tr, td, tbody, ...) are parsed as they are, without having to enclose them in a table.
+         * The parsed nodes are imported into this document, so that their inline event handlers work.
          * @param {string} html the markup
          * @returns {DocumentFragment} the parsed markup
          * @ignore
@@ -364,7 +365,8 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
         const parseFragment = function parseFragment(html) {
             const template = document.createElement('template');
             template.innerHTML = html;
-            return template.content;
+            // imported, not adopted: jsdom does not bind the inline event handlers of nodes parsed in an inert document
+            return document.importNode(template.content, true);
         };
 
         /**
@@ -752,14 +754,20 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
 
             // the markup holds the body tag: parse it as a whole document, which keeps the attributes of the body
             // (not as innerHTML of an html element: HtmlUnit drops the head and body elements there)
-            if (/<body[\s>]/i.test(src)) {          // test the markup: the parsed fragment cannot tell, <template> drops <html>/<head>/<body> and DOMParser always makes a body
+            // test the markup: <template> drops <html>/<head>/<body> and DOMParser always makes a body
+            if (/<body[\s>]/i.test(src)) {
                 const newDocument = new DOMParser().parseFromString(src, "text/html");
+                // not newDocument.body: in a frameset document that is the frameset
+                const newBody = newDocument.getElementsByTagName("body")[0];
+                if (!newBody) {
+                    throw new Error("Can't find body tag in returned document.");
+                }
                 runStylesheets(newDocument);
                 const scripts = extractScripts(newDocument);
 
                 // copy the attributes of the new body to the current one
                 try {
-                    cloneAttributes(docBody, newDocument.body);
+                    cloneAttributes(docBody, newBody);
                 } catch (ex) {
                     // if in dev mode, report an error, else try to limp onward
                     if (faces.getProjectStage() === "Development") {
@@ -767,7 +775,8 @@ if (!((window.faces && faces.specversion && faces.specversion >= parseInt('#{app
                     }
                 }
 
-                docBody.replaceChildren(...newDocument.body.childNodes); // the nodes are adopted into this document
+                // imported, not adopted: jsdom does not bind the inline event handlers of nodes parsed in an inert document
+                docBody.replaceChildren(...document.importNode(newBody, true).childNodes);
                 runScripts(scripts);
             }
             // the markup holds only the content of the body
