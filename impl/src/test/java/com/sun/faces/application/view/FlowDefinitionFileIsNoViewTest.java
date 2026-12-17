@@ -112,7 +112,7 @@ class FlowDefinitionFileIsNoViewTest {
         ViewDeclarationLanguageFactory factory = mock(ViewDeclarationLanguageFactory.class);
         when(factory.getViewDeclarationLanguage(anyString())).thenAnswer(invocation -> manager.getStrategy(invocation.getArgument(0)));
         MultiViewHandler handler = mock(MultiViewHandler.class, withSettings().defaultAnswer(CALLS_REAL_METHODS));
-        setField(MultiViewHandler.class, handler, "configuredExtensions", List.of(".xml", ".xhtml"));
+        setField(MultiViewHandler.class, handler, "configuredExtensions", new String[] { ".xml", ".xhtml" });   // the fork holds the suffixes in an array
         setField(MultiViewHandler.class, handler, "vdlFactory", factory);
 
         assertEquals("/checkout/order-flow.xhtml", handler.convertViewId(mock(FacesContext.class), "/checkout/order-flow.jsf"));

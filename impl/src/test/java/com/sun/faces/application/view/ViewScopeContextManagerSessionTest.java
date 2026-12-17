@@ -174,7 +174,7 @@ class ViewScopeContextManagerSessionTest {
     private ViewScopeContextManager newManager() {
         try (MockedStatic<FacesContext> current = mockStatic(FacesContext.class)) {
             current.when(FacesContext::getCurrentInstance).thenReturn(facesContext);
-            return new ViewScopeContextManager();
+            return new ViewScopeContextManager(facesContext, webConfiguration.isOptionEnabled(EnableDistributable));   // the fork passes the distributable flag, upstream reads it in the constructor
         }
     }
 }
